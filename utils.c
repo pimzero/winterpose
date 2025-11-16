@@ -20,21 +20,9 @@ static void vwarn_print(const char *fmt, va_list args)
 	vfprintf(stderr, fmt, args);
 }
 
-static void vwwarn_print(const wchar_t *fmt, va_list args)
-{
-	fprintf(stderr, "%s: ", program_invocation_name);
-	vfwprintf(stderr, fmt, args);
-}
-
 static void vwarnx(const char *fmt, va_list args)
 {
 	vwarn_print(fmt, args);
-	fprintf(stderr, "\n");
-}
-
-static void vwwarnx(const wchar_t *fmt, va_list args)
-{
-	vwwarn_print(fmt, args);
 	fprintf(stderr, "\n");
 }
 
@@ -83,16 +71,6 @@ void warnx(const char *fmt, ...)
 	va_start(ap, fmt);
 
 	vwarnx(fmt, ap);
-
-	va_end(ap);
-}
-
-void wwarnx(const wchar_t *fmt, ...)
-{
-	va_list ap;
-	va_start(ap, fmt);
-
-	vwwarnx(fmt, ap);
 
 	va_end(ap);
 }

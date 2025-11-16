@@ -10,16 +10,12 @@ void err(int r, const char *fmt, ...) __attribute__ ((noreturn));
 void warnx(const char *fmt, ...);
 void warnw(const char *fmt, ...);
 
-void wwarnx(const wchar_t *fmt, ...);
-
 static inline void _skip_args(int unused, ...) { (void) unused; }
 
 #define log_debug_common(F, ...) do { if (log_debug_enable) F(__VA_ARGS__); else _skip_args(0, __VA_ARGS__);  } while (0)
 
 #define log_debugx(...) log_debug_common(warnx, __VA_ARGS__)
 #define log_debugw(...) log_debug_common(warnw, __VA_ARGS__)
-
-#define wlog_debugx(...) log_debug_common(wwarnx, __VA_ARGS__)
 
 extern int log_debug_enable;
 

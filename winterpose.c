@@ -169,7 +169,7 @@ static IMAGE_NT_HEADERS *get_nthdrs(HANDLE hProcess, void *lpBaseOfDll)
 
 	if (!ReadProcessMemory(hProcess, lpBaseOfDll + dos.e_lfanew,
 			       nthdrs, to_read, &count) || count != to_read)
-		errw(1, "ReadProcessMemory(nthdr)");
+		errw(1, "ReadProcessMemory(nthdrs)");
 
 	if (nthdrs->Signature != IMAGE_NT_SIGNATURE)
 		errx(1, "nthdrs->Signature != IMAGE_NT_SIGNATURE");
@@ -319,7 +319,6 @@ static void register_functions(HANDLE hProcess, void *lpBaseOfDll)
 static void apc_exec(HANDLE hProcess, HANDLE hThread, const void *code,
 		     size_t size)
 {
-	size_t count;
 	/* TODO: How/when to free(alloc) ? */
 	void *alloc = VirtualAllocEx(hProcess, NULL, size,
 				     MEM_COMMIT|MEM_RESERVE, PAGE_EXECUTE_READWRITE);
@@ -332,7 +331,7 @@ static void apc_exec(HANDLE hProcess, HANDLE hThread, const void *code,
 				alloc,
 				code,
 				size,
-				&count))
+				NULL))
 		errw(1, "WriteProcessMemory");
 
 	if (!QueueUserAPC(alloc, hThread, 0))
@@ -344,8 +343,6 @@ static void do_inject(HANDLE *hProcess, HANDLE hThread)
 	extern void *pinjectlibstr;
 	extern const char inject_data[];
 	extern const char inject_data_end[];
-
-	size_t count;
 
 	/* TODO: How/when to free(pinjectlibstr) ? */
 	pinjectlibstr = VirtualAllocEx(hProcess, NULL, strlen(injectlib) + 1,
@@ -359,7 +356,7 @@ static void do_inject(HANDLE *hProcess, HANDLE hThread)
 				pinjectlibstr,
 				injectlib,
 				strlen(injectlib) + 1,
-				&count))
+				NULL))
 		errw(1, "WriteProcessMemory");
 
 	apc_exec(hProcess, hThread, inject_data, inject_data_end - inject_data);
@@ -397,14 +394,13 @@ static void patch_entry(HANDLE hProcess, void *oldaddr, void *newaddr)
 	extern const char jmp_abs_data[];
 	extern const char jmp_abs_data_end[];
 
-	size_t count;
 	jmp_abs_dst = newaddr;
 
 	if (!WriteProcessMemory(hProcess,
 				oldaddr,
 				jmp_abs_data,
 				jmp_abs_data_end - jmp_abs_data,
-				&count))
+				NULL))
 		errw(1, "WriteProcessMemory");
 }
 
@@ -419,9 +415,9 @@ static void patch_dll(HANDLE hProcess, void *lpBaseOfDll)
 			continue;
 
 		log_debugx(" - P(%p %p: offset: %#llx)",
-		       fn,
-		       hooked_functions[i].new_address,
-		       fn - hooked_functions[i].new_address);
+			   fn,
+			   hooked_functions[i].new_address,
+			   fn - hooked_functions[i].new_address);
 
 		patch_entry(hProcess, fn, hooked_functions[i].new_address);
 	}

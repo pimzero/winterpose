@@ -87,7 +87,7 @@ static char *ReadProcessMemoryStringA(HANDLE hProcess, void *addr, char **pstr,
 	do {
 		size_t to_read = sz - pos;
 
-		if (to_read <= SZ_INCREMENTS) {
+		if (to_read < SZ_INCREMENTS) {
 			to_read = SZ_INCREMENTS;
 			buf = realloc(buf, pos + to_read);
 			if (!buf)

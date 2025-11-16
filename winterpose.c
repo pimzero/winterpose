@@ -81,44 +81,40 @@ static char *ReadProcessMemoryStringA(HANDLE hProcess, void *addr, char **pstr,
 	size_t count;
 	size_t sz = strsz ? *strsz : 0;
 	char *buf = pstr ? *pstr : NULL;
+	size_t pos = 0;
 
-	if (sz == 0 || buf == NULL) {
-		sz = sz ? sz : SZ_INCREMENTS;
-
-		buf = realloc(buf, sz);
-		if (!buf)
-			err(1, "realloc");
-	}
-
+	int has_nul = 0;
 	do {
-		if (!ReadProcessMemory(hProcess,
-				       addr,
-				       buf,
-				       sz,
-				       &count)) {
-			warnw("ReadProcessMemory(String)");
-			goto error;
+		size_t to_read = sz - pos;
+
+		if (to_read <= SZ_INCREMENTS) {
+			to_read = SZ_INCREMENTS;
+			buf = realloc(buf, pos + to_read);
+			if (!buf)
+				err(1, "realloc");
+
+			sz = pos + to_read;
 		}
 
-		if (count != sz)
-			buf[count] = 0;
+		if (!ReadProcessMemory(hProcess,
+				       addr + pos,
+				       buf + pos,
+				       to_read,
+				       &count)) {
+			warnw("ReadProcessMemory(String)");
+			break;
+		}
 
-		if (memchr(buf, 0, sz))
-			goto success;
+		has_nul = memchr(buf + pos, 0, count) != NULL;
 
-		sz += SZ_INCREMENTS;
-		buf = realloc(buf, sz);
-		if (!buf)
-			err(1, "realloc");
-	} while (1);
+		pos += count;
+	} while (!has_nul);
 
-error:
-	if (!pstr) {
+	if (!has_nul) {
 		free(buf);
 		buf = NULL;
 	}
 
-success:
 	if (strsz)
 		*strsz = sz;
 
@@ -279,6 +275,10 @@ static void *find_function(HANDLE hProcess, void *lpBaseOfDll, const char *name)
 		.name = name,
 	};
 
+	/*
+	 * TODO: Symbols can be found with bisect, as done in wine:
+	 * https://gitlab.winehq.org/wine/wine/-/blob/fe1175af410d/dlls/ntdll/loader.c#L1062
+	 */
 	iterate_functions(hProcess, lpBaseOfDll, find_function_cb, &data);
 
 	return data.address;

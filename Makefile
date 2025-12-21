@@ -4,20 +4,31 @@ CC=x86_64-w64-mingw32-cc
 BIN=winterpose.exe
 OBJS=winterpose.o stubs.o utils.o wine_internals.o
 
+OBJS_DEBUG=debug.o
+ifdef DEBUG
+OBJS+=$(OBJS_DEBUG)
+else
+OBJS-notbuilt+=$(OBJS_DEBUG)
+endif
+
 MAN=$(BIN:.exe=.1)
 DEPS=$(OBJS:.o=.d)
 
 all: $(BIN) $(MAN)
 
-$(BIN): CPPFLAGS += -MMD
 $(BIN): $(OBJS)
 
-%.exe: %.o
-	$(LINK.c) $^ $(LDLIBS) -o $@
+$(OBJS): CPPFLAGS += -MMD
+winterpose.o: CPPFLAGS += -DDEBUG=$(DEBUG)
 
-%.dll:
-	$(LINK.c) -shared $^ $(LDLIBS) -o $@
+include test/build.mk
 
+clean::
+	$(RM) -r $(BIN) $(MAN) $(OBJS) $(DEPS) $(OBJS-notbuilt) $(OBJS-notbuilt:.o=.d) $(wildcard .*.cmd)
+
+.PHONY: all clean
+
+# Build helpers
 .scd.1:
 	scdoc <$< >$@
 
@@ -25,9 +36,34 @@ $(BIN): $(OBJS)
 
 -include $(DEPS)
 
-clean::
-	$(RM) -r $(BIN) $(MAN) $(OBJS) $(DEPS)
+^!FORCE = $(filter-out FORCE,$^)
+?!FORCE = $(filter-out FORCE,$?)
 
-.PHONY: all clean
+%.o: %.c FORCE
+	$(call if_changed,$(COMPILE.c) $(OUTPUT_OPTION) $<)
 
-include test/build.mk
+%.exe: %.o FORCE
+	$(call if_changed,$(LINK.c) $(^!FORCE) $(LDLIBS) -o $@)
+
+%.dll: FORCE
+	$(call if_changed,$(LINK.c) -shared $(^!FORCE) $(LDLIBS) -o $@)
+
+# Provide a "if_changed" function à la Kbuild.
+empty :=
+space := $(empty) $(empty)
+
+_escape_spaces = $(subst $(space),_,$(strip $1))
+_cmp_strings = $(filter-out x$(call _escape_spaces,$1),x$(call _escape_spaces,$2))
+
+_savedcmd = $(dir $@)/.$(notdir $@).cmd
+
+define if_changed
+	$(if $(filter FORCE,$?),,$(error missing FORCE prereq))\
+	$(if $(?!FORCE)$(call _cmp_strings,$1,$(file <$(_savedcmd))),
+		$1 $(file >$(_savedcmd),$1),
+		)
+endef
+
+FORCE:
+
+.PHONY: FORCE

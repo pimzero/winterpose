@@ -4,13 +4,6 @@ CC=x86_64-w64-mingw32-cc
 BIN=winterpose.exe
 OBJS=winterpose.o stubs.o utils.o wine_internals.o
 
-OBJS_DEBUG=debug.o
-ifdef DEBUG
-OBJS+=$(OBJS_DEBUG)
-else
-OBJS-notbuilt+=$(OBJS_DEBUG)
-endif
-
 MAN=$(BIN:.exe=.1)
 DEPS=$(OBJS:.o=.d)
 
@@ -19,12 +12,11 @@ all: $(BIN) $(MAN)
 $(BIN): $(OBJS)
 
 $(OBJS): CPPFLAGS += -MMD
-winterpose.o: CPPFLAGS += -DDEBUG=$(DEBUG)
 
 include test/build.mk
 
 clean::
-	$(RM) -r $(BIN) $(MAN) $(OBJS) $(DEPS) $(OBJS-notbuilt) $(OBJS-notbuilt:.o=.d) $(wildcard .*.cmd)
+	$(RM) -r $(BIN) $(MAN) $(OBJS) $(DEPS) $(wildcard .*.cmd)
 
 .PHONY: all clean
 

@@ -217,7 +217,7 @@ static void iterate_functions(HANDLE hProcess, void *lpBaseOfDll,
 	WORD  *address_of_name_ordinals = lpBaseOfDll + export_dir.AddressOfNameOrdinals;
 	DWORD *address_of_functions     = lpBaseOfDll + export_dir.AddressOfFunctions;
 
-	for (size_t i = 0; i < export_dir.NumberOfFunctions; i++) {
+	for (size_t i = 0; i < export_dir.NumberOfNames; i++) {
 		DWORD name;
 		if (!ReadProcessMemoryCheck(hProcess,
 					    &address_of_names[i],

@@ -1,3 +1,4 @@
+#include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -51,6 +52,16 @@ static int CompareFileHandles(HANDLE a, HANDLE b)
 	/* CompareObjectHandles(di->hFile, hInjectlib)); */
 
 	errx(1, "CompareFileHandles");
+}
+
+static char *get_mapped_file_name(HANDLE hProcess, LPVOID lpv)
+{
+	static char fname[MAX_PATH];
+
+	if (!GetMappedFileNameA(hProcess, lpv, fname, sizeof(fname)))
+		errw(1, "GetMappedFileNameA");
+
+	return fname;
 }
 
 #define ReadProcessMemoryCheck(HProcess, LpBaseAddress, LpBuffer) \
@@ -211,7 +222,9 @@ static void iterate_functions(HANDLE hProcess, void *lpBaseOfDll,
 		if (!ReadProcessMemoryCheck(hProcess,
 					    &address_of_names[i],
 					    &name)) {
-			warnw("ReadProcessMemory(name)");
+			warnw("ReadProcessMemory(name) in %s at "
+			      "address_of_names[%zu]",
+			      get_mapped_file_name(hProcess, lpBaseOfDll), i);
 			continue;
 		}
 
@@ -219,7 +232,8 @@ static void iterate_functions(HANDLE hProcess, void *lpBaseOfDll,
 					     lpBaseOfDll + name,
 					     &namebuf,
 					     &namebuf_sz)) {
-			warnw("ReadProcessMemoryStringA");
+			warnw("ReadProcessMemoryStringA in %s at offset " PRIu32,
+			      get_mapped_file_name(hProcess, lpBaseOfDll), name);
 			continue;
 		}
 
@@ -227,7 +241,9 @@ static void iterate_functions(HANDLE hProcess, void *lpBaseOfDll,
 		if (!ReadProcessMemoryCheck(hProcess,
 					    &address_of_name_ordinals[i],
 					    &ordinal)) {
-			warnw("ReadProcessMemory(ordinal)");
+			warnw("ReadProcessMemory(ordinal) in %s at "
+			      "address_of_name_ordinals[%zu]",
+			      get_mapped_file_name(hProcess, lpBaseOfDll), i);
 			continue;
 		}
 
@@ -235,7 +251,9 @@ static void iterate_functions(HANDLE hProcess, void *lpBaseOfDll,
 		if (!ReadProcessMemoryCheck(hProcess,
 					    &address_of_functions[ordinal],
 					    &function)) {
-			warnw("ReadProcessMemory(function)");
+			warnw("ReadProcessMemory(function) in %s at "
+			      "address_of_functions[" PRIu16 "]",
+			      get_mapped_file_name(hProcess, lpBaseOfDll), ordinal);
 			continue;
 		}
 
@@ -406,7 +424,9 @@ static void patch_entry(HANDLE hProcess, void *oldaddr, void *newaddr)
 
 static void patch_dll(HANDLE hProcess, void *lpBaseOfDll)
 {
-	log_debugx("patching %p", lpBaseOfDll);
+	log_debugx("patching %s, lpBaseOfDll: %p",
+		   get_mapped_file_name(hProcess, lpBaseOfDll),
+		   lpBaseOfDll);
 	for (size_t i = 0; i < hooked_functions_sz; i++) {
 		void *fn = find_function(hProcess,
 					 lpBaseOfDll,
@@ -427,7 +447,9 @@ static int handle_LOAD_DLL_DEBUG_EVENT(PROCESS_INFORMATION *pi, DEBUG_EVENT *ev)
 {
 	LOAD_DLL_DEBUG_INFO *di = &ev->u.LoadDll;
 
-	log_debugx("load lpBaseOfDll: %p", di->lpBaseOfDll);
+	log_debugx("load %s, lpBaseOfDll: %p",
+		   get_mapped_file_name(pi->hProcess, di->lpBaseOfDll),
+		   di->lpBaseOfDll);
 
 	/* TODO: Use LdrLoadDll ? */
 	extern void *pLoadLibraryA;

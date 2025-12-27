@@ -16,3 +16,6 @@ in _my_exe.exe_.
 
 *-d*
 	Enable debug logging.
+
+*-f*
+	Follow fork. Injects the library in child processes.

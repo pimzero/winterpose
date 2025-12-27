@@ -7,15 +7,125 @@
 #include <windows.h>
 #include <psapi.h>
 
+#include "rbtree.h"
 #include "utils.h"
 #include "wine_internals.h"
 
 #define ARRSZE(X) (sizeof(X) / sizeof(*(X)))
 
 static const char* injectlib;
+static int follow_fork = 0;
+
 static HANDLE hInjectlib;
 
 static size_t process_count;
+
+/* Per traced process state */
+struct tracedProcInfo {
+	DWORD dwProcessId, dwThreadId;
+	HANDLE hProcess, hThread;
+
+	/* list of functions in our library, that will be used as hooks */
+	struct {
+		const char *name;
+		void *new_address;
+	} *hooked_functions;
+	size_t hooked_functions_sz; /* TODO: Use list here */
+
+	/* list of dlls loaded before our library is loaded */
+	struct {
+		LPVOID lpBaseOfDll;
+	} *dlls;
+	size_t dlls_sz; /* TODO: Use list here */
+
+	/* injected is true once we inject the library load APC */
+	int injected;
+
+	/* injectlib_loaded is true once our library has been loaded */
+	int injectlib_loaded;
+
+	struct rb_node node;
+};
+
+/* Hashtable mapping from (ProcessId, ThreadId) to tracedProcInfo */
+static struct rb_root procs = RB_ROOT;
+
+static uint64_t make_ht_key(DWORD dwProcessId, DWORD dwThreadId)
+{
+	return dwProcessId | ((uint64_t)dwThreadId << 32);
+}
+
+static uint64_t make_ht_key_from_ev(DEBUG_EVENT *ev)
+{
+	return make_ht_key(ev->dwProcessId, ev->dwThreadId);
+}
+
+static uint64_t make_ht_key_from_tracedProcInfo(struct tracedProcInfo *p)
+{
+	return make_ht_key(p->dwProcessId, p->dwThreadId);
+}
+
+static bool tracedProcInfo_less(struct rb_node *node, const struct rb_node *parent)
+{
+	return make_ht_key_from_tracedProcInfo(rb_entry(node, struct tracedProcInfo, node)) <
+	       make_ht_key_from_tracedProcInfo(rb_entry(parent, struct tracedProcInfo, node));
+}
+
+static int tracedProcInfo_cmp(const void *key, const struct rb_node *node)
+{
+	uint64_t a = *(uint64_t *)key,
+		 b = make_ht_key_from_tracedProcInfo(rb_entry(node, struct tracedProcInfo, node));
+
+	if (a > b)
+		return 1;
+	if (a < b)
+		return -1;
+	return  0;
+}
+
+static struct tracedProcInfo *trace_getproc(DEBUG_EVENT *ev)
+{
+	uint64_t key = make_ht_key_from_ev(ev);
+	struct rb_node *node = rb_find(&key, &procs, tracedProcInfo_cmp);
+	if (!node)
+		return NULL;
+
+	return rb_entry(node, struct tracedProcInfo, node);
+}
+
+static void trace_rmproc(DEBUG_EVENT *ev)
+{
+	uint64_t key = make_ht_key_from_ev(ev);
+	struct rb_node *node = rb_find(&key, &procs, tracedProcInfo_cmp);
+	if (!node)
+		errx(1, "%s: rb_find", __func__);
+
+	rb_erase(node, &procs);
+
+	struct tracedProcInfo *p = rb_entry(node, struct tracedProcInfo, node);
+
+	/* We don't keep references to tracedProcInfo, so free here. */
+	free(p->dlls);
+	free(p->hooked_functions);
+	free(p);
+}
+
+static void trace_newproc(DWORD dwProcessId, DWORD dwThreadId,
+			  HANDLE hProcess, HANDLE hThread)
+{
+	struct tracedProcInfo *p = malloc(sizeof(*p));
+	if (!p)
+		err(1, "malloc");
+
+	memset(p, 0, sizeof(*p));
+
+	p->hProcess = hProcess;
+	p->hThread = hThread;
+	p->dwProcessId = dwProcessId;
+	p->dwThreadId = dwThreadId;
+
+	rb_add(&p->node, &procs, tracedProcInfo_less);
+}
 
 static int CompareFileHandles(HANDLE a, HANDLE b)
 {
@@ -135,20 +245,43 @@ static char *ReadProcessMemoryStringA(HANDLE hProcess, void *addr, char **pstr,
 	return buf;
 }
 
-static int handle_CREATE_PROCESS_DEBUG_EVENT(PROCESS_INFORMATION *pi, DEBUG_EVENT *ev)
+static int handle_CREATE_PROCESS_DEBUG_EVENT(DEBUG_EVENT *ev)
 {
-	(void) pi;
-	(void) ev;
+	CREATE_PROCESS_DEBUG_INFO *di = &ev->u.CreateProcessInfo;
 
 	process_count++;
+
+	if (follow_fork) {
+		if (di->hProcess == NULL) {
+			warnx("CREATE_PROCESS_DEBUG_EVENT: di->hProcess == NULL");
+			return 0;
+		}
+
+		if (di->hThread == NULL) {
+			warnx("CREATE_PROCESS_DEBUG_EVENT: di->hThread == NULL");
+			return 0;
+		}
+
+		DWORD dwProcessId = GetProcessId(di->hProcess);
+		if (!dwProcessId)
+			errw(1, "GetProcessId");
+
+		DWORD dwThreadId = GetThreadId(di->hThread);
+		if (!dwThreadId)
+			errw(1, "GetThreadId");
+
+		trace_newproc(dwProcessId, dwThreadId, di->hProcess, di->hThread);
+	}
+
+	CloseHandle(di->hFile);
 
 	return 0;
 }
 
-static int handle_EXIT_PROCESS_DEBUG_EVENT(PROCESS_INFORMATION *pi, DEBUG_EVENT *ev)
+static int handle_EXIT_PROCESS_DEBUG_EVENT(DEBUG_EVENT *ev)
 {
-	(void) pi;
-	(void) ev;
+	if (follow_fork)
+		trace_rmproc(ev);
 
 	if (--process_count == 0)
 		return 1;
@@ -188,12 +321,14 @@ static IMAGE_NT_HEADERS *get_nthdrs(HANDLE hProcess, void *lpBaseOfDll)
 	return nthdrs;
 }
 
-typedef int (*iterate_functions_cb)(HANDLE hProcess, const char *name,
+typedef int (*iterate_functions_cb)(struct tracedProcInfo *p, const char *name,
 				    void *address, void *data);
 
-static void iterate_functions(HANDLE hProcess, void *lpBaseOfDll,
+static void iterate_functions(struct tracedProcInfo *p, void *lpBaseOfDll,
 			      iterate_functions_cb cb, void *data)
 {
+	HANDLE hProcess = p->hProcess;
+
 	IMAGE_NT_HEADERS *nthdrs = get_nthdrs(hProcess, lpBaseOfDll);
 	IMAGE_DATA_DIRECTORY *dir_ent_export =
 		&nthdrs->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
@@ -257,7 +392,7 @@ static void iterate_functions(HANDLE hProcess, void *lpBaseOfDll,
 			continue;
 		}
 
-		if (cb(hProcess, namebuf, lpBaseOfDll + function, data))
+		if (cb(p, namebuf, lpBaseOfDll + function, data))
 			break;
 	}
 
@@ -271,10 +406,10 @@ struct find_function_cb {
 	void *address;
 };
 
-static int find_function_cb(HANDLE hProcess, const char *name, void *address,
-			    void *data)
+static int find_function_cb(struct tracedProcInfo *p, const char *name,
+			    void *address, void *data)
 {
-	(void) hProcess;
+	(void) p;
 
 	struct find_function_cb *d = data;
 
@@ -287,7 +422,7 @@ static int find_function_cb(HANDLE hProcess, const char *name, void *address,
 	return 0;
 }
 
-static void *find_function(HANDLE hProcess, void *lpBaseOfDll, const char *name)
+static void *find_function(struct tracedProcInfo *p, void *lpBaseOfDll, const char *name)
 {
 	struct find_function_cb data = {
 		.name = name,
@@ -297,41 +432,34 @@ static void *find_function(HANDLE hProcess, void *lpBaseOfDll, const char *name)
 	 * TODO: Symbols can be found with bisect, as done in wine:
 	 * https://gitlab.winehq.org/wine/wine/-/blob/fe1175af410d/dlls/ntdll/loader.c#L1062
 	 */
-	iterate_functions(hProcess, lpBaseOfDll, find_function_cb, &data);
+	iterate_functions(p, lpBaseOfDll, find_function_cb, &data);
 
 	return data.address;
 }
 
-static struct hooked_function {
-	const char *name;
-	void *new_address;
-} *hooked_functions = NULL;
-static size_t hooked_functions_sz;
-
-static int register_functions_cb(HANDLE hProcess, const char *name,
+static int register_functions_cb(struct tracedProcInfo *p, const char *name,
 				 void *address, void *data)
 {
-	(void) hProcess;
 	(void) data;
 
-	hooked_functions = realloc(hooked_functions,
-				   (hooked_functions_sz + 1) * sizeof(*hooked_functions));
-	if (!hooked_functions)
+	p->hooked_functions = realloc(p->hooked_functions,
+				      (p->hooked_functions_sz + 1) * sizeof(*p->hooked_functions));
+	if (!p->hooked_functions)
 		err(1, "realloc");
 
-	hooked_functions[hooked_functions_sz].name = strdup(name);
-	hooked_functions[hooked_functions_sz].new_address = address;
+	p->hooked_functions[p->hooked_functions_sz].name = strdup(name);
+	p->hooked_functions[p->hooked_functions_sz].new_address = address;
 
-	hooked_functions_sz++;
+	p->hooked_functions_sz++;
 
 	log_debugx(" - registered(%s, %p)", name, address);
 
 	return 0;
 }
 
-static void register_functions(HANDLE hProcess, void *lpBaseOfDll)
+static void register_functions(struct tracedProcInfo *p, void *lpBaseOfDll)
 {
-	iterate_functions(hProcess, lpBaseOfDll, register_functions_cb, NULL);
+	iterate_functions(p, lpBaseOfDll, register_functions_cb, NULL);
 }
 
 static void apc_exec(HANDLE hProcess, HANDLE hThread, const void *code,
@@ -356,49 +484,50 @@ static void apc_exec(HANDLE hProcess, HANDLE hThread, const void *code,
 		errw(1, "QueueUserAPC");
 }
 
-static void do_inject(HANDLE *hProcess, HANDLE hThread)
+static void do_inject(struct tracedProcInfo *p, void *pLoadLibraryA_)
 {
 	extern void *pinjectlibstr;
 	extern const char inject_data[];
 	extern const char inject_data_end[];
+	extern void *pLoadLibraryA;
+
+	pLoadLibraryA = pLoadLibraryA_;
 
 	/* TODO: How/when to free(pinjectlibstr) ? */
-	pinjectlibstr = VirtualAllocEx(hProcess, NULL, strlen(injectlib) + 1,
+	pinjectlibstr = VirtualAllocEx(p->hProcess, NULL, strlen(injectlib) + 1,
 				       MEM_COMMIT|MEM_RESERVE, PAGE_READWRITE);
 	if (!pinjectlibstr)
 		errw(1, "VirtualAllocEx");
 
 	log_debugx("pinjectlibstr alloc: %p", pinjectlibstr);
 
-	if (!WriteProcessMemory(hProcess,
+	if (!WriteProcessMemory(p->hProcess,
 				pinjectlibstr,
 				injectlib,
 				strlen(injectlib) + 1,
 				NULL))
 		errw(1, "WriteProcessMemory");
 
-	apc_exec(hProcess, hThread, inject_data, inject_data_end - inject_data);
+	apc_exec(p->hProcess, p->hThread, inject_data, inject_data_end - inject_data);
 }
 
-static struct {
-	LPVOID lpBaseOfDll;
-} *dlls;
-static size_t dlls_sz;
-
-static int handle_UNLOAD_DLL_DEBUG_EVENT(PROCESS_INFORMATION *pi, DEBUG_EVENT *ev)
+static int handle_UNLOAD_DLL_DEBUG_EVENT(DEBUG_EVENT *ev)
 {
-	(void) pi;
-
 	UNLOAD_DLL_DEBUG_INFO *di = &ev->u.UnloadDll;
 
-	if (dlls) {
-		for (size_t i = 0; i < dlls_sz; i++) {
-			if (dlls[i].lpBaseOfDll == di->lpBaseOfDll) {
-				dlls_sz--;
+	struct tracedProcInfo *p = trace_getproc(ev);
+	if (!p)
+		errx(1, "%s: trace_getproc", __func__);
 
-				log_debugx("Unloading %p", dlls[i].lpBaseOfDll);
+	if (p->dlls) {
+		for (size_t i = 0; i < p->dlls_sz; i++) {
+			if (p->dlls[i].lpBaseOfDll == di->lpBaseOfDll) {
+				p->dlls_sz--;
 
-				memmove(&dlls[i], &dlls[dlls_sz], sizeof(dlls[0]));
+				log_debugx("Unloading %p", p->dlls[i].lpBaseOfDll);
+
+				memmove(&p->dlls[i], &p->dlls[p->dlls_sz],
+					sizeof(p->dlls[0]));
 			}
 		}
 	}
@@ -422,72 +551,75 @@ static void patch_entry(HANDLE hProcess, void *oldaddr, void *newaddr)
 		errw(1, "WriteProcessMemory");
 }
 
-static void patch_dll(HANDLE hProcess, void *lpBaseOfDll)
+static void patch_dll(struct tracedProcInfo *p, void *lpBaseOfDll)
 {
 	log_debugx("patching %s, lpBaseOfDll: %p",
-		   get_mapped_file_name(hProcess, lpBaseOfDll),
+		   get_mapped_file_name(p->hProcess, lpBaseOfDll),
 		   lpBaseOfDll);
-	for (size_t i = 0; i < hooked_functions_sz; i++) {
-		void *fn = find_function(hProcess,
+
+	for (size_t i = 0; i < p->hooked_functions_sz; i++) {
+		void *fn = find_function(p,
 					 lpBaseOfDll,
-					 hooked_functions[i].name);
+					 p->hooked_functions[i].name);
 		if (!fn)
 			continue;
 
 		log_debugx(" - P(%p %p: offset: %#llx)",
 			   fn,
-			   hooked_functions[i].new_address,
-			   fn - hooked_functions[i].new_address);
+			   p->hooked_functions[i].new_address,
+			   fn - p->hooked_functions[i].new_address);
 
-		patch_entry(hProcess, fn, hooked_functions[i].new_address);
+		patch_entry(p->hProcess, fn, p->hooked_functions[i].new_address);
 	}
 }
 
-static int handle_LOAD_DLL_DEBUG_EVENT(PROCESS_INFORMATION *pi, DEBUG_EVENT *ev)
+static int handle_LOAD_DLL_DEBUG_EVENT(DEBUG_EVENT *ev)
 {
 	LOAD_DLL_DEBUG_INFO *di = &ev->u.LoadDll;
 
+	struct tracedProcInfo *p = trace_getproc(ev);
+	if (!p)
+		errx(1, "%s: trace_getproc", __func__);
+
 	log_debugx("load %s, lpBaseOfDll: %p",
-		   get_mapped_file_name(pi->hProcess, di->lpBaseOfDll),
+		   get_mapped_file_name(p->hProcess, di->lpBaseOfDll),
 		   di->lpBaseOfDll);
 
 	/* TODO: Use LdrLoadDll ? */
-	extern void *pLoadLibraryA;
-	if (!pLoadLibraryA) {
-		pLoadLibraryA = find_function(pi->hProcess,
-					      di->lpBaseOfDll,
-					      "LoadLibraryA");
+	if (!p->injected) {
+		void *pLoadLibraryA = find_function(p, di->lpBaseOfDll,
+						    "LoadLibraryA");
 		if (pLoadLibraryA) {
 			log_debugx("pLoadLibraryA: %p", pLoadLibraryA);
-			do_inject(pi->hProcess, pi->hThread);
+			do_inject(p, pLoadLibraryA);
+			p->injected = 1;
 		}
 	}
 
-	static int injectlib_loaded = 0;
-	if (injectlib_loaded) {
-		patch_dll(pi->hProcess, di->lpBaseOfDll);
+	if (p->injectlib_loaded) {
+		patch_dll(p, di->lpBaseOfDll);
 	} else if (CompareFileHandles(hInjectlib, di->hFile)) {
 		log_debugx("Injected library loaded");
-		register_functions(pi->hProcess, di->lpBaseOfDll);
-		injectlib_loaded = 1;
+		register_functions(p, di->lpBaseOfDll);
+		p->injectlib_loaded = 1;
 
-		for (size_t i = 0; i < dlls_sz; i++)
-			patch_dll(pi->hProcess, dlls[i].lpBaseOfDll);
+		for (size_t i = 0; i < p->dlls_sz; i++)
+			patch_dll(p, p->dlls[i].lpBaseOfDll);
 
-		free(dlls);
-		dlls_sz = 0;
+		free(p->dlls);
+		p->dlls_sz = 0;
 	} else {
 		/*
 		 * keep track of the libs that are loaded before the injected
 		 * lib, in order to patch them once the injected lib is loaded.
 		 */
-		dlls = realloc(dlls, (dlls_sz + 1) * sizeof(*dlls));
-		if (!dlls)
+		p->dlls = realloc(p->dlls, (p->dlls_sz + 1) * sizeof(*p->dlls));
+		if (!p->dlls)
 			err(1, "realloc");
 
-		dlls[dlls_sz].lpBaseOfDll = di->lpBaseOfDll;
+		p->dlls[p->dlls_sz].lpBaseOfDll = di->lpBaseOfDll;
 
-		dlls_sz++;
+		p->dlls_sz++;
 	}
 
 	CloseHandle(di->hFile);
@@ -495,9 +627,9 @@ static int handle_LOAD_DLL_DEBUG_EVENT(PROCESS_INFORMATION *pi, DEBUG_EVENT *ev)
 	return 0;
 }
 
-static void debug_loop(PROCESS_INFORMATION *pi)
+static void debug_loop(void)
 {
-	static int (*debug_handlers[])(PROCESS_INFORMATION *, DEBUG_EVENT *) = {
+	static int (*debug_handlers[])(DEBUG_EVENT *) = {
 #define X(Name) [Name] = handle_##Name
 		X(LOAD_DLL_DEBUG_EVENT),
 		X(UNLOAD_DLL_DEBUG_EVENT),
@@ -506,23 +638,23 @@ static void debug_loop(PROCESS_INFORMATION *pi)
 #undef X
 	};
 
+	/* TODO: Threads ? */
 	DEBUG_EVENT ev;
 	while (WaitForDebugEvent(&ev, INFINITE)) {
 		if (ev.dwDebugEventCode < ARRSZE(debug_handlers) &&
 		    debug_handlers[ev.dwDebugEventCode]) {
-			if (debug_handlers[ev.dwDebugEventCode](pi, &ev))
-				goto exit;
+			if (debug_handlers[ev.dwDebugEventCode](&ev))
+				return;
 		} else {
 			log_debugx("Unsupported debug event (%ld)",
 				   ev.dwDebugEventCode);
 		}
 
-		if (!ContinueDebugEvent(ev.dwProcessId, ev.dwThreadId, DBG_CONTINUE))
+		if (!ContinueDebugEvent(ev.dwProcessId, ev.dwThreadId,
+					DBG_EXCEPTION_NOT_HANDLED))
 			errw(1, "ContinueDebugEvent");
 	}
 	errw(1, "WaitForDebugEvent");
-exit:
-	;
 }
 
 static char *make_command_line(char **argvp)
@@ -552,7 +684,8 @@ static void help(const char *argv0)
 		"Usage:\n"
 		"%s [-d] [-l inject.dll] -- ./my_exe.exe my_exe_flags...\n"
 		" -d\tenable debug logs\n"
-		" -l\tpath to library to inject\n",
+		" -l\tpath to library to inject\n"
+		" -f\tfollow fork\n",
 		argv0);
 }
 
@@ -560,7 +693,7 @@ int main(int argc, char **argv)
 {
 	int opt;
 
-	while ((opt = getopt(argc, argv, "dl:")) != -1) {
+	while ((opt = getopt(argc, argv, "dfl:")) != -1) {
 		switch (opt) {
 		case 'l':
 			injectlib = optarg;
@@ -568,12 +701,14 @@ int main(int argc, char **argv)
 		case 'd':
 			log_debug_enable = 1;
 			break;
+		case 'f':
+			follow_fork = 1;
+			break;
 		default:
 			help(argv[0]);
 			exit(1);
 		}
 	}
-
 	if (!injectlib)
 		errx(1, "missing -l flag");
 
@@ -587,11 +722,14 @@ int main(int argc, char **argv)
 	if (hInjectlib == INVALID_HANDLE_VALUE)
 		errw(1, "CreateFileA(%s)", injectlib);
 
-	DWORD dwCreationFlags = DEBUG_ONLY_THIS_PROCESS /*|DEBUG_PROCESS*/;
+	DWORD dwCreationFlags = DEBUG_PROCESS;
+	if (!follow_fork)
+		dwCreationFlags |= DEBUG_ONLY_THIS_PROCESS;
+
 	STARTUPINFOA startupInfo = {
 		.cb = sizeof(startupInfo),
 	};
-	PROCESS_INFORMATION processInformation = {};
+	PROCESS_INFORMATION pi = {};
 
 	char *lpCommandLine = make_command_line(&argv[optind]);
 
@@ -604,13 +742,15 @@ int main(int argc, char **argv)
 			    NULL		/* lpEnvironment */,
 			    NULL		/* lpCurrentDirectory */,
 			    &startupInfo,
-			    &processInformation))
+			    &pi))
 		errw(1, "CreateProcessA(%s, %s)", argv[optind], lpCommandLine);
 
 	free(lpCommandLine);
 
-	debug_loop(&processInformation);
+	trace_newproc(pi.dwProcessId, pi.dwThreadId, pi.hProcess, pi.hThread);
 
-	CloseHandle(processInformation.hProcess);
-	CloseHandle(processInformation.hThread);
+	debug_loop();
+
+	CloseHandle(pi.hProcess);
+	CloseHandle(pi.hThread);
 }

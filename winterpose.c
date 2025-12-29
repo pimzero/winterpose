@@ -49,7 +49,7 @@ struct hook_function {
 };
 
 /* Per traced process state */
-struct tracedProcInfo {
+struct proc {
 	DWORD dwProcessId;
 	HANDLE hProcess, hThread;
 
@@ -80,19 +80,19 @@ struct tracedProcInfo {
 	struct rb_node node;
 };
 
-/* Hashtable mapping from (ProcessId, ThreadId) to tracedProcInfo */
+/* Hashtable mapping from (ProcessId, ThreadId) to proc */
 static struct rb_root procs = RB_ROOT;
 
-static bool tracedProcInfo_less(struct rb_node *node, const struct rb_node *parent)
+static bool proc_less(struct rb_node *node, const struct rb_node *parent)
 {
-	return rb_entry(node, struct tracedProcInfo, node)->dwProcessId <
-	       rb_entry(parent, struct tracedProcInfo, node)->dwProcessId;
+	return rb_entry(node, struct proc, node)->dwProcessId <
+	       rb_entry(parent, struct proc, node)->dwProcessId;
 }
 
-static int tracedProcInfo_cmp(const void *key, const struct rb_node *node)
+static int proc_cmp(const void *key, const struct rb_node *node)
 {
 	DWORD a = *(DWORD *)key;
-	DWORD b = rb_entry(node, struct tracedProcInfo, node)->dwProcessId;
+	DWORD b = rb_entry(node, struct proc, node)->dwProcessId;
 
 	if (a > b)
 		return 1;
@@ -101,26 +101,26 @@ static int tracedProcInfo_cmp(const void *key, const struct rb_node *node)
 	return  0;
 }
 
-static struct tracedProcInfo *trace_getproc(DEBUG_EVENT *ev)
+static struct proc *trace_getproc(DEBUG_EVENT *ev)
 {
-	struct rb_node *node = rb_find(&ev->dwProcessId, &procs, tracedProcInfo_cmp);
+	struct rb_node *node = rb_find(&ev->dwProcessId, &procs, proc_cmp);
 	if (!node)
 		return NULL;
 
-	return rb_entry(node, struct tracedProcInfo, node);
+	return rb_entry(node, struct proc, node);
 }
 
 static void trace_rmproc(DEBUG_EVENT *ev)
 {
-	struct rb_node *node = rb_find(&ev->dwProcessId, &procs, tracedProcInfo_cmp);
+	struct rb_node *node = rb_find(&ev->dwProcessId, &procs, proc_cmp);
 	if (!node)
 		errx(1, "%s: rb_find", __func__);
 
 	rb_erase(node, &procs);
 
-	struct tracedProcInfo *p = rb_entry(node, struct tracedProcInfo, node);
+	struct proc *p = rb_entry(node, struct proc, node);
 
-	/* We don't keep references to tracedProcInfo, so free here. */
+	/* We don't keep references to proc, so free here. */
 	struct proc_dll *dll, *tmp;
 	rbtree_postorder_for_each_entry_safe(dll, tmp, &p->dlls, node)
 		free(dll);
@@ -136,7 +136,7 @@ static void trace_rmproc(DEBUG_EVENT *ev)
 
 static void trace_newproc(DWORD dwProcessId, HANDLE hProcess, HANDLE hThread)
 {
-	struct tracedProcInfo *p = xmalloc(sizeof(*p));
+	struct proc *p = xmalloc(sizeof(*p));
 
 	memset(p, 0, sizeof(*p));
 
@@ -144,7 +144,7 @@ static void trace_newproc(DWORD dwProcessId, HANDLE hProcess, HANDLE hThread)
 	p->hThread = hThread;
 	p->dwProcessId = dwProcessId;
 
-	rb_add(&p->node, &procs, tracedProcInfo_less);
+	rb_add(&p->node, &procs, proc_less);
 }
 
 static int CompareFileHandles(HANDLE a, HANDLE b)
@@ -166,9 +166,9 @@ static int CompareFileHandles(HANDLE a, HANDLE b)
 	log_debugw("GetFileInformationByHandleEx");
 
 	BY_HANDLE_FILE_INFORMATION fi_a, fi_b;
-	if (GetFileInformationByHandle(a, &fi_a) && !(
-				((fi_a.nFileIndexHigh == 0) && (fi_a.nFileIndexLow == 0)) ||
-				((fi_a.nFileIndexHigh == ~0u) && (fi_a.nFileIndexLow == ~0u)))) {
+	if (GetFileInformationByHandle(a, &fi_a) &&
+	    !(((fi_a.nFileIndexHigh == 0) && (fi_a.nFileIndexLow == 0)) ||
+	      ((fi_a.nFileIndexHigh == ~0u) && (fi_a.nFileIndexLow == ~0u)))) {
 
 		if (!GetFileInformationByHandle(b, &fi_b))
 			return 0;
@@ -337,7 +337,7 @@ static IMAGE_NT_HEADERS *get_nthdrs(HANDLE hProcess, void *lpBaseOfDll)
 	return nthdrs;
 }
 
-static IMAGE_EXPORT_DIRECTORY get_export_dir(struct tracedProcInfo *p,
+static IMAGE_EXPORT_DIRECTORY get_export_dir(struct proc *p,
 					     void *lpBaseOfDll)
 {
 	HANDLE hProcess = p->hProcess;
@@ -423,10 +423,10 @@ static void *export_dir_function(HANDLE hProcess, void *lpBaseOfDll,
 	return lpBaseOfDll + function;
 }
 
-typedef int (*iterate_functions_cb)(struct tracedProcInfo *p, const char *name,
+typedef int (*iterate_functions_cb)(struct proc *p, const char *name,
 				    void *address, void *data);
 
-static void iterate_functions(struct tracedProcInfo *p, void *lpBaseOfDll,
+static void iterate_functions(struct proc *p, void *lpBaseOfDll,
 			      iterate_functions_cb cb, void *data)
 {
 	HANDLE hProcess = p->hProcess;
@@ -457,7 +457,7 @@ static void iterate_functions(struct tracedProcInfo *p, void *lpBaseOfDll,
  * find_function_ex looks for a function by name starting at start, allowing
  * faster lookups when searching multiple names, if they are sorted.
  */
-static void *find_function_ex(struct tracedProcInfo *p, void *lpBaseOfDll,
+static void *find_function_ex(struct proc *p, void *lpBaseOfDll,
 			      const char *name, size_t *start)
 {
 	void *found = NULL;
@@ -501,7 +501,7 @@ static void *find_function_ex(struct tracedProcInfo *p, void *lpBaseOfDll,
 	return found;
 }
 
-static void *find_function(struct tracedProcInfo *p, void *lpBaseOfDll,
+static void *find_function(struct proc *p, void *lpBaseOfDll,
 			      const char *name)
 {
 	size_t start = 0;
@@ -509,7 +509,7 @@ static void *find_function(struct tracedProcInfo *p, void *lpBaseOfDll,
 	return find_function_ex(p, lpBaseOfDll, name, &start);
 }
 
-static int register_functions_cb(struct tracedProcInfo *p, const char *name,
+static int register_functions_cb(struct proc *p, const char *name,
 				 void *address, void *data)
 {
 	(void) p;
@@ -525,7 +525,7 @@ static int register_functions_cb(struct tracedProcInfo *p, const char *name,
 	return 0;
 }
 
-static void register_functions(struct tracedProcInfo *p, void *lpBaseOfDll)
+static void register_functions(struct proc *p, void *lpBaseOfDll)
 {
 	IMAGE_EXPORT_DIRECTORY export_dir = get_export_dir(p, lpBaseOfDll);
 
@@ -540,7 +540,7 @@ static void register_functions(struct tracedProcInfo *p, void *lpBaseOfDll)
 	 */
 }
 
-static void apc_exec(struct tracedProcInfo *p, const void *code, size_t size)
+static void apc_exec(struct proc *p, const void *code, size_t size)
 {
 	void *apc_cb = VirtualAllocEx(p->hProcess, NULL, size,
 				      MEM_COMMIT|MEM_RESERVE, PAGE_EXECUTE_READWRITE);
@@ -556,7 +556,7 @@ static void apc_exec(struct tracedProcInfo *p, const void *code, size_t size)
 		errw(1, "QueueUserAPC");
 }
 
-static void do_inject(struct tracedProcInfo *p)
+static void do_inject(struct proc *p)
 {
 	extern void *pinjectlibstr;
 	extern const char inject_data[];
@@ -591,7 +591,7 @@ static int handle_UNLOAD_DLL_DEBUG_EVENT(DEBUG_EVENT *ev)
 {
 	UNLOAD_DLL_DEBUG_INFO *di = &ev->u.UnloadDll;
 
-	struct tracedProcInfo *p = trace_getproc(ev);
+	struct proc *p = trace_getproc(ev);
 	if (!p)
 		errx(1, "%s: trace_getproc", __func__);
 
@@ -628,7 +628,7 @@ static void patch_entry(HANDLE hProcess, void *oldaddr, void *newaddr)
 		errw(1, "WriteProcessMemory");
 }
 
-static void patch_dll(struct tracedProcInfo *p, void *lpBaseOfDll)
+static void patch_dll(struct proc *p, void *lpBaseOfDll)
 {
 	log_debugx("patching %s, lpBaseOfDll: %p",
 		   get_mapped_file_name(p->hProcess, lpBaseOfDll),
@@ -647,7 +647,7 @@ static void patch_dll(struct tracedProcInfo *p, void *lpBaseOfDll)
 	}
 }
 
-static void injectlib_on_load(struct tracedProcInfo *p, void *lpBaseOfDll)
+static void injectlib_on_load(struct proc *p, void *lpBaseOfDll)
 {
 	log_debugx("Injected library loaded");
 	register_functions(p, lpBaseOfDll);
@@ -661,8 +661,8 @@ static void injectlib_on_load(struct tracedProcInfo *p, void *lpBaseOfDll)
 	p->dlls = RB_ROOT;
 
 	/*
-	 * It is incorrect to free apc_cb and injectlibstr before the APC
-	 * callback has been executed.
+	 * It is incorrect to free injectlibstr before the APC callback has been
+	 * executed.
 	 * However, this would mean that our injected library has been loaded
 	 * before the APC callback. We assume our library is only loaded in our
 	 * APC callback.
@@ -676,7 +676,7 @@ static int handle_LOAD_DLL_DEBUG_EVENT(DEBUG_EVENT *ev)
 {
 	LOAD_DLL_DEBUG_INFO *di = &ev->u.LoadDll;
 
-	struct tracedProcInfo *p = trace_getproc(ev);
+	struct proc *p = trace_getproc(ev);
 	if (!p)
 		errx(1, "%s: trace_getproc", __func__);
 

@@ -20,6 +20,29 @@ static HANDLE hInjectlib;
 
 static size_t process_count;
 
+/* Represents a DLL loaded (but not yet patched) by the tracee */
+struct proc_dll {
+	struct rb_node node;
+	LPVOID lpBaseOfDll;
+};
+
+static bool proc_dll_less(struct rb_node *node, const struct rb_node *parent)
+{
+	return rb_entry(node, struct proc_dll, node)->lpBaseOfDll <
+	       rb_entry(parent, struct proc_dll, node)->lpBaseOfDll;
+}
+
+static int proc_dll_cmp(const void *key, const struct rb_node *node)
+{
+	const void *cur = rb_entry(node, struct proc_dll, node)->lpBaseOfDll;
+
+	if (key > cur)
+		return 1;
+	if (key < cur)
+		return -1;
+	return  0;
+}
+
 /* Per traced process state */
 struct tracedProcInfo {
 	DWORD dwProcessId, dwThreadId;
@@ -32,11 +55,8 @@ struct tracedProcInfo {
 	} *hooked_functions;
 	size_t hooked_functions_sz; /* TODO: Use list here */
 
-	/* list of dlls loaded before our library is loaded */
-	struct {
-		LPVOID lpBaseOfDll;
-	} *dlls;
-	size_t dlls_sz; /* TODO: Use list here */
+	/* map of dlls loaded before our library is loaded */
+	struct rb_root dlls;
 
 	/* injected is true once we inject the library load APC */
 	int injected;
@@ -105,7 +125,10 @@ static void trace_rmproc(DEBUG_EVENT *ev)
 	struct tracedProcInfo *p = rb_entry(node, struct tracedProcInfo, node);
 
 	/* We don't keep references to tracedProcInfo, so free here. */
-	free(p->dlls);
+	struct proc_dll *dll, *tmp;
+	rbtree_postorder_for_each_entry_safe(dll, tmp, &p->dlls, node)
+		free(dll);
+
 	free(p->hooked_functions);
 	free(p);
 }
@@ -519,18 +542,19 @@ static int handle_UNLOAD_DLL_DEBUG_EVENT(DEBUG_EVENT *ev)
 	if (!p)
 		errx(1, "%s: trace_getproc", __func__);
 
-	if (p->dlls) {
-		for (size_t i = 0; i < p->dlls_sz; i++) {
-			if (p->dlls[i].lpBaseOfDll == di->lpBaseOfDll) {
-				p->dlls_sz--;
-
-				log_debugx("Unloading %p", p->dlls[i].lpBaseOfDll);
-
-				memmove(&p->dlls[i], &p->dlls[p->dlls_sz],
-					sizeof(p->dlls[0]));
-			}
-		}
+	struct rb_node *node = rb_find(di->lpBaseOfDll, &p->dlls, proc_dll_cmp);
+	if (!node) {
+		warnx("%s: rb_find", __func__);
+		return 0;
 	}
+
+	struct proc_dll *dll = rb_entry(node, struct proc_dll, node);
+
+	log_debugx("Unloading %p", dll->lpBaseOfDll);
+
+	rb_erase(&dll->node, &p->dlls);
+
+	free(dll);
 
 	return 0;
 }
@@ -603,23 +627,24 @@ static int handle_LOAD_DLL_DEBUG_EVENT(DEBUG_EVENT *ev)
 		register_functions(p, di->lpBaseOfDll);
 		p->injectlib_loaded = 1;
 
-		for (size_t i = 0; i < p->dlls_sz; i++)
-			patch_dll(p, p->dlls[i].lpBaseOfDll);
-
-		free(p->dlls);
-		p->dlls_sz = 0;
+		struct proc_dll *dll, *tmp;
+		rbtree_postorder_for_each_entry_safe(dll, tmp, &p->dlls, node) {
+			patch_dll(p, dll->lpBaseOfDll);
+			free(dll);
+		}
+		p->dlls = RB_ROOT;
 	} else {
 		/*
 		 * keep track of the libs that are loaded before the injected
 		 * lib, in order to patch them once the injected lib is loaded.
 		 */
-		p->dlls = realloc(p->dlls, (p->dlls_sz + 1) * sizeof(*p->dlls));
-		if (!p->dlls)
-			err(1, "realloc");
+		struct proc_dll *dll = malloc(sizeof(*dll));
+		if (!dll)
+			err(1, "malloc");
 
-		p->dlls[p->dlls_sz].lpBaseOfDll = di->lpBaseOfDll;
+		dll->lpBaseOfDll = di->lpBaseOfDll;
 
-		p->dlls_sz++;
+		rb_add(&dll->node, &p->dlls, proc_dll_less);
 	}
 
 	CloseHandle(di->hFile);

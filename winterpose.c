@@ -53,6 +53,10 @@ struct tracedProcInfo {
 	DWORD dwProcessId, dwThreadId;
 	HANDLE hProcess, hThread;
 
+	/* Pointers to useful functions in tracee address space (for codegen) */
+	void *pLoadLibraryA;
+	void *pVirtualFree;
+
 	/* map of dlls loaded before our library is loaded */
 	struct rb_root dlls;
 
@@ -571,14 +575,16 @@ static void apc_exec(struct tracedProcInfo *p, const void *code, size_t size)
 		errw(1, "QueueUserAPC");
 }
 
-static void do_inject(struct tracedProcInfo *p, void *pLoadLibraryA_)
+static void do_inject(struct tracedProcInfo *p)
 {
 	extern void *pinjectlibstr;
 	extern const char inject_data[];
 	extern const char inject_data_end[];
 	extern void *pLoadLibraryA;
+	extern void *pVirtualFree;
 
-	pLoadLibraryA = pLoadLibraryA_;
+	pLoadLibraryA = p->pLoadLibraryA;
+	pVirtualFree = p->pVirtualFree;
 
 	pinjectlibstr = VirtualAllocEx(p->hProcess, NULL, strlen(injectlib) + 1,
 				       MEM_COMMIT|MEM_RESERVE, PAGE_READWRITE);
@@ -698,14 +704,19 @@ static int handle_LOAD_DLL_DEBUG_EVENT(DEBUG_EVENT *ev)
 		   di->lpBaseOfDll);
 
 	/* TODO: Use LdrLoadDll ? */
-	if (!p->injected) {
-		void *pLoadLibraryA = find_function(p, di->lpBaseOfDll,
-						    "LoadLibraryA");
-		if (pLoadLibraryA) {
-			log_debugx("pLoadLibraryA: %p", pLoadLibraryA);
-			do_inject(p, pLoadLibraryA);
-			p->injected = 1;
-		}
+	if (!p->pLoadLibraryA)
+		p->pLoadLibraryA =
+			find_function(p, di->lpBaseOfDll, "LoadLibraryA");
+
+	if (!p->pVirtualFree)
+		p->pVirtualFree =
+			find_function(p, di->lpBaseOfDll, "VirtualFree");
+
+	if (!p->injected && p->pLoadLibraryA && p->pVirtualFree) {
+		log_debugx("LoadLibraryA: %p, VirtualFree: %p",
+			   p->pLoadLibraryA, p->pVirtualFree);
+		do_inject(p);
+		p->injected = 1;
 	}
 
 	if (p->injectlib_loaded) {

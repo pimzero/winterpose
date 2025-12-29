@@ -5,20 +5,38 @@
 #include <windows.h>
 #include <process.h>
 
+static int kind_recursive;
+
+static DWORD WINAPI my_thread(LPVOID lpParameter)
+{
+	(void) lpParameter;
+	HMODULE module = LoadLibraryA("dll.dll");
+	const char *(*a_hooked_function)(void) =
+		(void *)GetProcAddress(module, "a_hooked_function");
+	printf("test2%s: %s\n", kind_recursive ? "rec" : "", a_hooked_function());
+
+	return 0;
+}
+
 int main(int argc, char **argv)
 {
 	(void) argc;
+
+	kind_recursive = !!getenv("TEST_RECURSIVE");
 
 	int failed = 0;
 
 	char buf[512];
 	strcpy(buf, "fail");
 
-	printf("test1: %s\n", buf);
+	printf("test1%s: %s\n", kind_recursive ? "rec" : "", buf);
 	if (!strcmp(buf, "fail"))
 		failed = 1;
 
-	if (!getenv("TEST_RECURSIVE")) {
+	HANDLE hThread = CreateThread(NULL, 0, my_thread, NULL, 0, 0);
+	WaitForSingleObject(hThread, INFINITE);
+
+	if (!kind_recursive) {
 		const char *new_env[] = {
 			"TEST_RECURSIVE=1",
 			NULL,

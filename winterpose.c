@@ -50,7 +50,7 @@ struct hook_function {
 
 /* Per traced process state */
 struct tracedProcInfo {
-	DWORD dwProcessId, dwThreadId;
+	DWORD dwProcessId;
 	HANDLE hProcess, hThread;
 
 	/* Pointers to useful functions in tracee address space (for codegen) */
@@ -83,31 +83,16 @@ struct tracedProcInfo {
 /* Hashtable mapping from (ProcessId, ThreadId) to tracedProcInfo */
 static struct rb_root procs = RB_ROOT;
 
-static uint64_t make_ht_key(DWORD dwProcessId, DWORD dwThreadId)
-{
-	return dwProcessId | ((uint64_t)dwThreadId << 32);
-}
-
-static uint64_t make_ht_key_from_ev(DEBUG_EVENT *ev)
-{
-	return make_ht_key(ev->dwProcessId, ev->dwThreadId);
-}
-
-static uint64_t make_ht_key_from_tracedProcInfo(struct tracedProcInfo *p)
-{
-	return make_ht_key(p->dwProcessId, p->dwThreadId);
-}
-
 static bool tracedProcInfo_less(struct rb_node *node, const struct rb_node *parent)
 {
-	return make_ht_key_from_tracedProcInfo(rb_entry(node, struct tracedProcInfo, node)) <
-	       make_ht_key_from_tracedProcInfo(rb_entry(parent, struct tracedProcInfo, node));
+	return rb_entry(node, struct tracedProcInfo, node)->dwProcessId <
+	       rb_entry(parent, struct tracedProcInfo, node)->dwProcessId;
 }
 
 static int tracedProcInfo_cmp(const void *key, const struct rb_node *node)
 {
-	uint64_t a = *(uint64_t *)key,
-		 b = make_ht_key_from_tracedProcInfo(rb_entry(node, struct tracedProcInfo, node));
+	DWORD a = *(DWORD *)key;
+	DWORD b = rb_entry(node, struct tracedProcInfo, node)->dwProcessId;
 
 	if (a > b)
 		return 1;
@@ -118,8 +103,7 @@ static int tracedProcInfo_cmp(const void *key, const struct rb_node *node)
 
 static struct tracedProcInfo *trace_getproc(DEBUG_EVENT *ev)
 {
-	uint64_t key = make_ht_key_from_ev(ev);
-	struct rb_node *node = rb_find(&key, &procs, tracedProcInfo_cmp);
+	struct rb_node *node = rb_find(&ev->dwProcessId, &procs, tracedProcInfo_cmp);
 	if (!node)
 		return NULL;
 
@@ -128,8 +112,7 @@ static struct tracedProcInfo *trace_getproc(DEBUG_EVENT *ev)
 
 static void trace_rmproc(DEBUG_EVENT *ev)
 {
-	uint64_t key = make_ht_key_from_ev(ev);
-	struct rb_node *node = rb_find(&key, &procs, tracedProcInfo_cmp);
+	struct rb_node *node = rb_find(&ev->dwProcessId, &procs, tracedProcInfo_cmp);
 	if (!node)
 		errx(1, "%s: rb_find", __func__);
 
@@ -151,8 +134,7 @@ static void trace_rmproc(DEBUG_EVENT *ev)
 	free(p);
 }
 
-static void trace_newproc(DWORD dwProcessId, DWORD dwThreadId,
-			  HANDLE hProcess, HANDLE hThread)
+static void trace_newproc(DWORD dwProcessId, HANDLE hProcess, HANDLE hThread)
 {
 	struct tracedProcInfo *p = xmalloc(sizeof(*p));
 
@@ -161,7 +143,6 @@ static void trace_newproc(DWORD dwProcessId, DWORD dwThreadId,
 	p->hProcess = hProcess;
 	p->hThread = hThread;
 	p->dwProcessId = dwProcessId;
-	p->dwThreadId = dwThreadId;
 
 	rb_add(&p->node, &procs, tracedProcInfo_less);
 }
@@ -307,7 +288,7 @@ static int handle_CREATE_PROCESS_DEBUG_EVENT(DEBUG_EVENT *ev)
 		if (!dwThreadId)
 			errw(1, "GetThreadId");
 
-		trace_newproc(dwProcessId, dwThreadId, di->hProcess, di->hThread);
+		trace_newproc(dwProcessId, di->hProcess, di->hThread);
 	}
 
 	CloseHandle(di->hFile);
@@ -751,7 +732,6 @@ static void debug_loop(void)
 #undef X
 	};
 
-	/* TODO: Threads ? */
 	DEBUG_EVENT ev;
 	while (WaitForDebugEvent(&ev, INFINITE)) {
 		if (ev.dwDebugEventCode < ARRSZE(debug_handlers) &&
@@ -858,7 +838,7 @@ int main(int argc, char **argv)
 
 	free(lpCommandLine);
 
-	trace_newproc(pi.dwProcessId, pi.dwThreadId, pi.hProcess, pi.hThread);
+	trace_newproc(pi.dwProcessId, pi.hProcess, pi.hThread);
 
 	debug_loop();
 

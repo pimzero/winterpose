@@ -6,3 +6,10 @@ char *strcpy(char *restrict dst, const char *restrict src)
 		return strcpy(dst, "success");
 	return memcpy(dst, src, strlen(src) + 1);
 }
+
+const char *a_hooked_function(void)
+{
+	static const char s[] = "success";
+
+	return s;
+}

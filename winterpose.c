@@ -527,7 +527,7 @@ static int register_functions_cb(struct tracedProcInfo *p, const char *name,
 
 	struct hook_function **phook = data;
 
-	(*phook)->name = strdup(name);
+	(*phook)->name = xstrdup(name);
 	(*phook)->new_address = address;
 	++*phook;
 

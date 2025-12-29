@@ -358,6 +358,72 @@ static IMAGE_EXPORT_DIRECTORY get_export_dir(struct tracedProcInfo *p,
 	return export_dir;
 }
 
+static int export_dir_name(HANDLE hProcess, void *lpBaseOfDll,
+			   const IMAGE_EXPORT_DIRECTORY *export_dir,
+			   size_t i, char **namebuf, size_t *namebuf_sz)
+{
+	DWORD *address_of_names = lpBaseOfDll + export_dir->AddressOfNames;
+
+	DWORD name;
+	if (!ReadProcessMemoryCheck(hProcess,
+				    &address_of_names[i],
+				    &name)) {
+		warnw("ReadProcessMemory(name) in %s at "
+		      "address_of_names[%zu]",
+		      get_mapped_file_name(hProcess, lpBaseOfDll), i);
+		return -1;
+	}
+
+	if (!ReadProcessMemoryStringA(hProcess,
+				     lpBaseOfDll + name,
+				     namebuf,
+				     namebuf_sz)) {
+		warnw("ReadProcessMemoryStringA in %s at offset " PRIu32,
+		      get_mapped_file_name(hProcess, lpBaseOfDll), name);
+		return -1;
+	}
+
+	return 0;
+}
+
+/*
+ * export_dir_function Returns NULL if we are unable to find the function (e.g.
+ * we were unable to access tracee address space). This conflicts with functions
+ * that resolve at address NULL, but if we find such a function, it means
+ * something weird is happening and we can't do anything anyways.
+ */
+static void *export_dir_function(HANDLE hProcess, void *lpBaseOfDll,
+				 const IMAGE_EXPORT_DIRECTORY *export_dir,
+				 size_t i)
+{
+	WORD *address_of_name_ordinals =
+		lpBaseOfDll + export_dir->AddressOfNameOrdinals;
+	DWORD *address_of_functions =
+		lpBaseOfDll + export_dir->AddressOfFunctions;
+
+	WORD ordinal;
+	if (!ReadProcessMemoryCheck(hProcess,
+				    &address_of_name_ordinals[i],
+				    &ordinal)) {
+		warnw("ReadProcessMemory(ordinal) in %s at "
+		      "address_of_name_ordinals[%zu]",
+		      get_mapped_file_name(hProcess, lpBaseOfDll), i);
+		return NULL;
+	}
+
+	DWORD function;
+	if (!ReadProcessMemoryCheck(hProcess,
+				    &address_of_functions[ordinal],
+				    &function)) {
+		warnw("ReadProcessMemory(function) in %s at "
+		      "address_of_functions[" PRIu16 "]",
+		      get_mapped_file_name(hProcess, lpBaseOfDll), ordinal);
+		return NULL;
+	}
+
+	return lpBaseOfDll + function;
+}
+
 typedef int (*iterate_functions_cb)(struct tracedProcInfo *p, const char *name,
 				    void *address, void *data);
 
@@ -371,52 +437,17 @@ static void iterate_functions(struct tracedProcInfo *p, void *lpBaseOfDll,
 	size_t namebuf_sz = 0;
 	char *namebuf = NULL;
 
-	/* Pointers in tracee address space */
-	DWORD *address_of_names         = lpBaseOfDll + export_dir.AddressOfNames;
-	WORD  *address_of_name_ordinals = lpBaseOfDll + export_dir.AddressOfNameOrdinals;
-	DWORD *address_of_functions     = lpBaseOfDll + export_dir.AddressOfFunctions;
-
 	for (size_t i = 0; i < export_dir.NumberOfNames; i++) {
-		DWORD name;
-		if (!ReadProcessMemoryCheck(hProcess,
-					    &address_of_names[i],
-					    &name)) {
-			warnw("ReadProcessMemory(name) in %s at "
-			      "address_of_names[%zu]",
-			      get_mapped_file_name(hProcess, lpBaseOfDll), i);
+		if (export_dir_name(hProcess, lpBaseOfDll, &export_dir, i,
+				    &namebuf, &namebuf_sz) < 0)
 			continue;
-		}
 
-		if (!ReadProcessMemoryStringA(hProcess,
-					     lpBaseOfDll + name,
-					     &namebuf,
-					     &namebuf_sz)) {
-			warnw("ReadProcessMemoryStringA in %s at offset " PRIu32,
-			      get_mapped_file_name(hProcess, lpBaseOfDll), name);
+		void *function = export_dir_function(hProcess, lpBaseOfDll,
+						     &export_dir, i);
+		if (!function)
 			continue;
-		}
 
-		WORD ordinal;
-		if (!ReadProcessMemoryCheck(hProcess,
-					    &address_of_name_ordinals[i],
-					    &ordinal)) {
-			warnw("ReadProcessMemory(ordinal) in %s at "
-			      "address_of_name_ordinals[%zu]",
-			      get_mapped_file_name(hProcess, lpBaseOfDll), i);
-			continue;
-		}
-
-		DWORD function;
-		if (!ReadProcessMemoryCheck(hProcess,
-					    &address_of_functions[ordinal],
-					    &function)) {
-			warnw("ReadProcessMemory(function) in %s at "
-			      "address_of_functions[" PRIu16 "]",
-			      get_mapped_file_name(hProcess, lpBaseOfDll), ordinal);
-			continue;
-		}
-
-		if (cb(p, namebuf, lpBaseOfDll + function, data))
+		if (cb(p, namebuf, function, data))
 			break;
 	}
 

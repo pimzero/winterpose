@@ -454,40 +454,48 @@ static void iterate_functions(struct tracedProcInfo *p, void *lpBaseOfDll,
 	free(namebuf);
 }
 
-struct find_function_cb {
-	const char *name;
-	void *address;
-};
-
-static int find_function_cb(struct tracedProcInfo *p, const char *name,
-			    void *address, void *data)
+static void *find_function(struct tracedProcInfo *p, void *lpBaseOfDll,
+			   const char *name)
 {
-	(void) p;
+	void *found = NULL;
+	HANDLE hProcess = p->hProcess;
 
-	struct find_function_cb *d = data;
+	IMAGE_EXPORT_DIRECTORY export_dir = get_export_dir(p, lpBaseOfDll);
 
-	if (!strcmp(name, d->name)) {
-		d->address = address;
+	if (!export_dir.NumberOfNames)
+		return NULL;
 
-		return 1;
-	}
+	if (export_dir.NumberOfNames >= INT_MAX)
+		errx(1, "export_dir.NumberOfNames >= INT_MAX");
 
-	return 0;
-}
-
-static void *find_function(struct tracedProcInfo *p, void *lpBaseOfDll, const char *name)
-{
-	struct find_function_cb data = {
-		.name = name,
-	};
+	size_t namebuf_sz = 0;
+	char *namebuf = NULL;
 
 	/*
-	 * TODO: Symbols can be found with bisect, as done in wine:
+	 * Symbols can be found with bisect, as done in wine:
 	 * https://gitlab.winehq.org/wine/wine/-/blob/fe1175af410d/dlls/ntdll/loader.c#L1062
 	 */
-	iterate_functions(p, lpBaseOfDll, find_function_cb, &data);
+	int min = 0, max = export_dir.NumberOfNames - 1;
 
-	return data.address;
+	while (min <= max) {
+		size_t mid = (min + max) / 2;
+		if (export_dir_name(hProcess, lpBaseOfDll, &export_dir, mid,
+				    &namebuf, &namebuf_sz) < 0)
+			continue;
+
+		int r = strcmp(namebuf, name);
+		if (r > 0) {
+			max = mid - 1;
+		} else if (r < 0) {
+			min = mid + 1;
+		} else {
+			found = export_dir_function(hProcess, lpBaseOfDll,
+						    &export_dir, mid);
+			break;
+		}
+	}
+	free(namebuf);
+	return found;
 }
 
 static int register_functions_cb(struct tracedProcInfo *p, const char *name,

@@ -464,15 +464,19 @@ static void iterate_functions(struct tracedProcInfo *p, void *lpBaseOfDll,
 	free(namebuf);
 }
 
-static void *find_function(struct tracedProcInfo *p, void *lpBaseOfDll,
-			   const char *name)
+/*
+ * find_function_ex looks for a function by name starting at start, allowing
+ * faster lookups when searching multiple names, if they are sorted.
+ */
+static void *find_function_ex(struct tracedProcInfo *p, void *lpBaseOfDll,
+			      const char *name, size_t *start)
 {
 	void *found = NULL;
 	HANDLE hProcess = p->hProcess;
 
 	IMAGE_EXPORT_DIRECTORY export_dir = get_export_dir(p, lpBaseOfDll);
 
-	if (!export_dir.NumberOfNames)
+	if (!export_dir.NumberOfNames || export_dir.NumberOfNames < *start)
 		return NULL;
 
 	if (export_dir.NumberOfNames >= INT_MAX)
@@ -485,10 +489,10 @@ static void *find_function(struct tracedProcInfo *p, void *lpBaseOfDll,
 	 * Symbols can be found with bisect, as done in wine:
 	 * https://gitlab.winehq.org/wine/wine/-/blob/fe1175af410d/dlls/ntdll/loader.c#L1062
 	 */
-	int min = 0, max = export_dir.NumberOfNames - 1;
+	int min = *start, max = export_dir.NumberOfNames - 1;
 
 	while (min <= max) {
-		size_t mid = (min + max) / 2;
+		size_t mid = (*start) = (min + max) / 2;
 		if (export_dir_name(hProcess, lpBaseOfDll, &export_dir, mid,
 				    &namebuf, &namebuf_sz) < 0)
 			continue;
@@ -506,6 +510,14 @@ static void *find_function(struct tracedProcInfo *p, void *lpBaseOfDll,
 	}
 	free(namebuf);
 	return found;
+}
+
+static void *find_function(struct tracedProcInfo *p, void *lpBaseOfDll,
+			      const char *name)
+{
+	size_t start = 0;
+
+	return find_function_ex(p, lpBaseOfDll, name, &start);
 }
 
 static int register_functions_cb(struct tracedProcInfo *p, const char *name,
@@ -635,8 +647,9 @@ static void patch_dll(struct tracedProcInfo *p, void *lpBaseOfDll)
 		   get_mapped_file_name(p->hProcess, lpBaseOfDll),
 		   lpBaseOfDll);
 
+	size_t start = 0;
 	for (struct hook_function *hook = p->hooks; hook->name; hook++) {
-		void *fn = find_function(p, lpBaseOfDll, hook->name);
+		void *fn = find_function_ex(p, lpBaseOfDll, hook->name, &start);
 		if (!fn)
 			continue;
 

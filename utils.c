@@ -1,5 +1,7 @@
+#include <errno.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <string.h>
 
 #include <windows.h>
 
@@ -52,7 +54,7 @@ static void vwarn(const char *fmt, va_list args)
 {
 	vwarn_print(fmt, args);
 
-	fprintf(stderr, ": %m\n");
+	fprintf(stderr, ": %s\n", strerror(errno));
 }
 
 void warnw(const char *fmt, ...)

@@ -69,6 +69,10 @@ struct tracedProcInfo {
 	/* injectlib_loaded is true once our library has been loaded */
 	int injectlib_loaded;
 
+	/* Keep pointers to memory allocated in tracee, in order to free it. */
+	void *injectlibstr;
+	size_t injectlibstr_sz;
+
 	struct rb_node node;
 };
 
@@ -551,25 +555,19 @@ static void register_functions(struct tracedProcInfo *p, void *lpBaseOfDll)
 	 */
 }
 
-static void apc_exec(HANDLE hProcess, HANDLE hThread, const void *code,
-		     size_t size)
+static void apc_exec(struct tracedProcInfo *p, const void *code, size_t size)
 {
-	/* TODO: How/when to free(alloc) ? */
-	void *alloc = VirtualAllocEx(hProcess, NULL, size,
-				     MEM_COMMIT|MEM_RESERVE, PAGE_EXECUTE_READWRITE);
-	if (!alloc)
+	void *apc_cb = VirtualAllocEx(p->hProcess, NULL, size,
+				      MEM_COMMIT|MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+	if (!apc_cb)
 		errw(1, "VirtualAllocEx");
 
-	log_debugx("apc alloc: %p", alloc);
+	log_debugx("apc_cb: %p", apc_cb);
 
-	if (!WriteProcessMemory(hProcess,
-				alloc,
-				code,
-				size,
-				NULL))
+	if (!WriteProcessMemory(p->hProcess, apc_cb, code, size, NULL))
 		errw(1, "WriteProcessMemory");
 
-	if (!QueueUserAPC(alloc, hThread, 0))
+	if (!QueueUserAPC(apc_cb, p->hThread, 0))
 		errw(1, "QueueUserAPC");
 }
 
@@ -582,22 +580,24 @@ static void do_inject(struct tracedProcInfo *p, void *pLoadLibraryA_)
 
 	pLoadLibraryA = pLoadLibraryA_;
 
-	/* TODO: How/when to free(pinjectlibstr) ? */
 	pinjectlibstr = VirtualAllocEx(p->hProcess, NULL, strlen(injectlib) + 1,
 				       MEM_COMMIT|MEM_RESERVE, PAGE_READWRITE);
 	if (!pinjectlibstr)
 		errw(1, "VirtualAllocEx");
+
+	p->injectlibstr = pinjectlibstr;
+	p->injectlibstr_sz = strlen(injectlib) + 1;
 
 	log_debugx("pinjectlibstr alloc: %p", pinjectlibstr);
 
 	if (!WriteProcessMemory(p->hProcess,
 				pinjectlibstr,
 				injectlib,
-				strlen(injectlib) + 1,
+				p->injectlibstr_sz,
 				NULL))
 		errw(1, "WriteProcessMemory");
 
-	apc_exec(p->hProcess, p->hThread, inject_data, inject_data_end - inject_data);
+	apc_exec(p, inject_data, inject_data_end - inject_data);
 }
 
 static int handle_UNLOAD_DLL_DEBUG_EVENT(DEBUG_EVENT *ev)
@@ -660,6 +660,31 @@ static void patch_dll(struct tracedProcInfo *p, void *lpBaseOfDll)
 	}
 }
 
+static void injectlib_on_load(struct tracedProcInfo *p, void *lpBaseOfDll)
+{
+	log_debugx("Injected library loaded");
+	register_functions(p, lpBaseOfDll);
+	p->injectlib_loaded = 1;
+
+	struct proc_dll *dll, *tmp;
+	rbtree_postorder_for_each_entry_safe(dll, tmp, &p->dlls, node) {
+		patch_dll(p, dll->lpBaseOfDll);
+		free(dll);
+	}
+	p->dlls = RB_ROOT;
+
+	/*
+	 * It is incorrect to free apc_cb and injectlibstr before the APC
+	 * callback has been executed.
+	 * However, this would mean that our injected library has been loaded
+	 * before the APC callback. We assume our library is only loaded in our
+	 * APC callback.
+	 */
+	if (!VirtualFreeEx(p->hProcess, p->injectlibstr, p->injectlibstr_sz,
+			   MEM_DECOMMIT))
+		errw(1, "VirtualFreeEx");
+}
+
 static int handle_LOAD_DLL_DEBUG_EVENT(DEBUG_EVENT *ev)
 {
 	LOAD_DLL_DEBUG_INFO *di = &ev->u.LoadDll;
@@ -686,16 +711,7 @@ static int handle_LOAD_DLL_DEBUG_EVENT(DEBUG_EVENT *ev)
 	if (p->injectlib_loaded) {
 		patch_dll(p, di->lpBaseOfDll);
 	} else if (CompareFileHandles(hInjectlib, di->hFile)) {
-		log_debugx("Injected library loaded");
-		register_functions(p, di->lpBaseOfDll);
-		p->injectlib_loaded = 1;
-
-		struct proc_dll *dll, *tmp;
-		rbtree_postorder_for_each_entry_safe(dll, tmp, &p->dlls, node) {
-			patch_dll(p, dll->lpBaseOfDll);
-			free(dll);
-		}
-		p->dlls = RB_ROOT;
+		injectlib_on_load(p, di->lpBaseOfDll);
 	} else {
 		/*
 		 * keep track of the libs that are loaded before the injected

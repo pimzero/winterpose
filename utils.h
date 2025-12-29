@@ -19,4 +19,8 @@ static inline void _skip_args(int unused, ...) { (void) unused; }
 
 extern int log_debug_enable;
 
+#define xmalloc(Size) (malloc(Size) ?: (err(1, "%s: malloc", __func__), NULL))
+#define xcalloc(N, Size) (calloc(N, Size) ?: (err(1, "%s: calloc", __func__), NULL))
+#define xrealloc(Ptr, Size) (realloc(Ptr, Size) ?: (err(1, "%s: realloc", __func__), NULL))
+
 #endif

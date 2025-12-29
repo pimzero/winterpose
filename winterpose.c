@@ -136,9 +136,7 @@ static void trace_rmproc(DEBUG_EVENT *ev)
 static void trace_newproc(DWORD dwProcessId, DWORD dwThreadId,
 			  HANDLE hProcess, HANDLE hThread)
 {
-	struct tracedProcInfo *p = malloc(sizeof(*p));
-	if (!p)
-		err(1, "malloc");
+	struct tracedProcInfo *p = xmalloc(sizeof(*p));
 
 	memset(p, 0, sizeof(*p));
 
@@ -233,9 +231,7 @@ static char *ReadProcessMemoryStringA(HANDLE hProcess, void *addr, char **pstr,
 
 		if (to_read < SZ_INCREMENTS) {
 			to_read = SZ_INCREMENTS;
-			buf = realloc(buf, pos + to_read);
-			if (!buf)
-				err(1, "realloc");
+			buf = xrealloc(buf, pos + to_read);
 
 			sz = pos + to_read;
 		}
@@ -330,9 +326,7 @@ static IMAGE_NT_HEADERS *get_nthdrs(HANDLE hProcess, void *lpBaseOfDll)
 
 	size_t to_read = sizeof(*nthdrs) + nthdr.FileHeader.NumberOfSections * sizeof(IMAGE_SECTION_HEADER);
 
-	nthdrs = malloc(to_read);
-	if (!nthdrs)
-		err(1, "malloc");
+	nthdrs = xmalloc(to_read);
 
 	if (!ReadProcessMemory(hProcess, lpBaseOfDll + dos.e_lfanew,
 			       nthdrs, to_read, &count) || count != to_read)
@@ -465,10 +459,8 @@ static int register_functions_cb(struct tracedProcInfo *p, const char *name,
 {
 	(void) data;
 
-	p->hooked_functions = realloc(p->hooked_functions,
-				      (p->hooked_functions_sz + 1) * sizeof(*p->hooked_functions));
-	if (!p->hooked_functions)
-		err(1, "realloc");
+	p->hooked_functions = xrealloc(p->hooked_functions,
+				       (p->hooked_functions_sz + 1) * sizeof(*p->hooked_functions));
 
 	p->hooked_functions[p->hooked_functions_sz].name = strdup(name);
 	p->hooked_functions[p->hooked_functions_sz].new_address = address;
@@ -638,9 +630,7 @@ static int handle_LOAD_DLL_DEBUG_EVENT(DEBUG_EVENT *ev)
 		 * keep track of the libs that are loaded before the injected
 		 * lib, in order to patch them once the injected lib is loaded.
 		 */
-		struct proc_dll *dll = malloc(sizeof(*dll));
-		if (!dll)
-			err(1, "malloc");
+		struct proc_dll *dll = xmalloc(sizeof(*dll));
 
 		dll->lpBaseOfDll = di->lpBaseOfDll;
 
@@ -690,9 +680,7 @@ static char *make_command_line(char **argvp)
 	while (*argvp) {
 		bufsz += strlen(*argvp) + 1;
 
-		ret = realloc(ret, bufsz);
-		if (!ret)
-			err(1, "realloc");
+		ret = xrealloc(ret, bufsz);
 
 		strcat(ret, *argvp);
 		strcat(ret, " ");

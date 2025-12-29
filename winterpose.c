@@ -338,11 +338,8 @@ static IMAGE_NT_HEADERS *get_nthdrs(HANDLE hProcess, void *lpBaseOfDll)
 	return nthdrs;
 }
 
-typedef int (*iterate_functions_cb)(struct tracedProcInfo *p, const char *name,
-				    void *address, void *data);
-
-static void iterate_functions(struct tracedProcInfo *p, void *lpBaseOfDll,
-			      iterate_functions_cb cb, void *data)
+static IMAGE_EXPORT_DIRECTORY get_export_dir(struct tracedProcInfo *p,
+					     void *lpBaseOfDll)
 {
 	HANDLE hProcess = p->hProcess;
 
@@ -356,10 +353,20 @@ static void iterate_functions(struct tracedProcInfo *p, void *lpBaseOfDll,
 				    &export_dir))
 		errw(1, "ReadProcessMemory(export_dir)");
 
-	void *names = RtlImageRvaToVa(nthdrs, lpBaseOfDll,
-				      export_dir.AddressOfNames, NULL);
-	if (!names)
-		goto exit_nthdrs;
+	free(nthdrs);
+
+	return export_dir;
+}
+
+typedef int (*iterate_functions_cb)(struct tracedProcInfo *p, const char *name,
+				    void *address, void *data);
+
+static void iterate_functions(struct tracedProcInfo *p, void *lpBaseOfDll,
+			      iterate_functions_cb cb, void *data)
+{
+	HANDLE hProcess = p->hProcess;
+
+	IMAGE_EXPORT_DIRECTORY export_dir = get_export_dir(p, lpBaseOfDll);
 
 	size_t namebuf_sz = 0;
 	char *namebuf = NULL;
@@ -414,8 +421,6 @@ static void iterate_functions(struct tracedProcInfo *p, void *lpBaseOfDll,
 	}
 
 	free(namebuf);
-exit_nthdrs:
-	free(nthdrs);
 }
 
 struct find_function_cb {

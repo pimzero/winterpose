@@ -43,20 +43,25 @@ static int proc_dll_cmp(const void *key, const struct rb_node *node)
 	return  0;
 }
 
+struct hook_function {
+	char *name;
+	void *new_address;
+};
+
 /* Per traced process state */
 struct tracedProcInfo {
 	DWORD dwProcessId, dwThreadId;
 	HANDLE hProcess, hThread;
 
-	/* list of functions in our library, that will be used as hooks */
-	struct {
-		const char *name;
-		void *new_address;
-	} *hooked_functions;
-	size_t hooked_functions_sz; /* TODO: Use list here */
-
 	/* map of dlls loaded before our library is loaded */
 	struct rb_root dlls;
+
+	/*
+	 * Null-terminated array of functions in our library, that will be used
+	 * as hooks. They are sorted in order to improve lookup in other
+	 * libraries.
+	 */
+	struct hook_function *hooks;
 
 	/* injected is true once we inject the library load APC */
 	int injected;
@@ -129,7 +134,12 @@ static void trace_rmproc(DEBUG_EVENT *ev)
 	rbtree_postorder_for_each_entry_safe(dll, tmp, &p->dlls, node)
 		free(dll);
 
-	free(p->hooked_functions);
+	if (p->hooks) {
+		for (struct hook_function *hook = p->hooks; hook->name; hook++)
+			free(hook->name);
+		free(p->hooks);
+	}
+
 	free(p);
 }
 
@@ -501,15 +511,13 @@ static void *find_function(struct tracedProcInfo *p, void *lpBaseOfDll,
 static int register_functions_cb(struct tracedProcInfo *p, const char *name,
 				 void *address, void *data)
 {
-	(void) data;
+	(void) p;
 
-	p->hooked_functions = xrealloc(p->hooked_functions,
-				       (p->hooked_functions_sz + 1) * sizeof(*p->hooked_functions));
+	struct hook_function **phook = data;
 
-	p->hooked_functions[p->hooked_functions_sz].name = strdup(name);
-	p->hooked_functions[p->hooked_functions_sz].new_address = address;
-
-	p->hooked_functions_sz++;
+	(*phook)->name = strdup(name);
+	(*phook)->new_address = address;
+	++*phook;
 
 	log_debugx(" - registered(%s, %p)", name, address);
 
@@ -518,7 +526,17 @@ static int register_functions_cb(struct tracedProcInfo *p, const char *name,
 
 static void register_functions(struct tracedProcInfo *p, void *lpBaseOfDll)
 {
-	iterate_functions(p, lpBaseOfDll, register_functions_cb, NULL);
+	IMAGE_EXPORT_DIRECTORY export_dir = get_export_dir(p, lpBaseOfDll);
+
+	p->hooks = xcalloc(export_dir.NumberOfNames + 1, sizeof(*p->hooks));
+
+	struct hook_function *ptr = p->hooks;
+
+	iterate_functions(p, lpBaseOfDll, register_functions_cb, &ptr);
+	/*
+	 * iterate_functions() iterates in alphabetical order, so p->hooks
+	 * is already sorted.
+	 */
 }
 
 static void apc_exec(HANDLE hProcess, HANDLE hThread, const void *code,
@@ -617,19 +635,15 @@ static void patch_dll(struct tracedProcInfo *p, void *lpBaseOfDll)
 		   get_mapped_file_name(p->hProcess, lpBaseOfDll),
 		   lpBaseOfDll);
 
-	for (size_t i = 0; i < p->hooked_functions_sz; i++) {
-		void *fn = find_function(p,
-					 lpBaseOfDll,
-					 p->hooked_functions[i].name);
+	for (struct hook_function *hook = p->hooks; hook->name; hook++) {
+		void *fn = find_function(p, lpBaseOfDll, hook->name);
 		if (!fn)
 			continue;
 
 		log_debugx(" - P(%p %p: offset: %#llx)",
-			   fn,
-			   p->hooked_functions[i].new_address,
-			   fn - p->hooked_functions[i].new_address);
+			   fn, hook->new_address, fn - hook->new_address);
 
-		patch_entry(p->hProcess, fn, p->hooked_functions[i].new_address);
+		patch_entry(p->hProcess, fn, hook->new_address);
 	}
 }
 

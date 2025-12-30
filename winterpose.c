@@ -15,6 +15,7 @@
 
 static const char* injectlib;
 static int follow_fork = 0;
+static int patch_entries = 1;
 
 static HANDLE hInjectlib;
 
@@ -263,6 +264,31 @@ static char *ReadProcessMemoryStringA(HANDLE hProcess, void *addr, char **pstr,
 	return buf;
 }
 
+/*
+ * Exactly as WriteProcessMemory, but:
+ *  - Sets page permissions as writable before writting (and restore them after)
+ *  - Dies if an error happen.
+ *  - Do not output lpNumberOfBytesWritten, but dies if it differs from nSize.
+ */
+static void WriteProcessMemoryForce(HANDLE hProcess, LPVOID lpBaseAddr,
+				    LPCVOID lpBuffer, SIZE_T nSize)
+{
+	DWORD prot = PAGE_READWRITE;
+	if (!VirtualProtectEx(hProcess, lpBaseAddr, nSize, prot, &prot))
+		errw(1, "%s: VirtualProtectEx (1)", __func__);
+
+	size_t written = 0;
+	if (!WriteProcessMemory(hProcess, lpBaseAddr, lpBuffer, nSize, &written))
+		errw(1, "%s: WriteProcessMemory", __func__);
+
+	if (written != nSize)
+		errx(1, "%s: WriteProcessMemory: %zu bytes written (%zu expected)",
+		     __func__, written, nSize);
+
+	if (!VirtualProtectEx(hProcess, lpBaseAddr, nSize, prot, &prot))
+		errw(1, "%s: VirtualProtectEx (2)", __func__);
+}
+
 static int handle_CREATE_PROCESS_DEBUG_EVENT(DEBUG_EVENT *ev)
 {
 	CREATE_PROCESS_DEBUG_INFO *di = &ev->u.CreateProcessInfo;
@@ -289,6 +315,18 @@ static int handle_CREATE_PROCESS_DEBUG_EVENT(DEBUG_EVENT *ev)
 			errw(1, "GetThreadId");
 
 		trace_newproc(dwProcessId, di->hProcess, di->hThread);
+	}
+
+	if (!patch_entries) {
+		struct proc *p = trace_getproc(ev);
+		if (!p)
+			errx(1, "%s: trace_getproc", __func__);
+
+		struct proc_dll *dll = xmalloc(sizeof(*dll));
+
+		dll->lpBaseOfDll = di->lpBaseOfImage;
+
+		rb_add(&dll->node, &p->dlls, proc_dll_less);
 	}
 
 	CloseHandle(di->hFile);
@@ -628,12 +666,8 @@ static void patch_entry(HANDLE hProcess, void *oldaddr, void *newaddr)
 		errw(1, "WriteProcessMemory");
 }
 
-static void patch_dll(struct proc *p, void *lpBaseOfDll)
+static void patch_dll_exports(struct proc *p, void *lpBaseOfDll)
 {
-	log_debugx("patching %s, lpBaseOfDll: %p",
-		   get_mapped_file_name(p->hProcess, lpBaseOfDll),
-		   lpBaseOfDll);
-
 	size_t start = 0;
 	for (struct hook_function *hook = p->hooks; hook->name; hook++) {
 		void *fn = find_function_ex(p, lpBaseOfDll, hook->name, &start);
@@ -645,6 +679,88 @@ static void patch_dll(struct proc *p, void *lpBaseOfDll)
 
 		patch_entry(p->hProcess, fn, hook->new_address);
 	}
+}
+
+/*
+ * TODO:
+ * - Bind (BindImageEx) ?
+ * - Delay-loaded DLLs
+ * - Forwards (https://devblogs.microsoft.com/oldnewthing/20060719-24/?p=30473)
+ */
+static void patch_dll_imports(struct proc *p, void *lpBaseOfDll)
+{
+	HANDLE hProcess = p->hProcess;
+
+	IMAGE_NT_HEADERS *nthdrs = get_nthdrs(hProcess, lpBaseOfDll);
+	IMAGE_DATA_DIRECTORY dir_ent_import =
+		nthdrs->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+	free(nthdrs);
+
+	IMAGE_IMPORT_DESCRIPTOR *descriptors = xmalloc(dir_ent_import.Size);
+
+	if (!ReadProcessMemory(hProcess,
+			       lpBaseOfDll + dir_ent_import.VirtualAddress,
+			       descriptors,
+			       dir_ent_import.Size,
+			       NULL))
+		errw(1, "%s: ReadProcessMemory", __func__);
+
+	char *namebuf = NULL;
+	size_t namebuf_sz = 0;
+
+	for (size_t i = 0; i < dir_ent_import.Size / sizeof(*descriptors); i++) {
+		if (!descriptors[i].Characteristics)
+			break;
+
+		uint64_t *ilt = lpBaseOfDll + descriptors[i].OriginalFirstThunk;
+		uint64_t *iat = lpBaseOfDll + descriptors[i].FirstThunk;
+
+		uint64_t *end = lpBaseOfDll + dir_ent_import.VirtualAddress +
+				dir_ent_import.Size;
+
+		for (size_t j = 0; &ilt[j] < end; j++)
+		{
+			uint64_t entry;
+			if (!ReadProcessMemoryCheck(hProcess,
+						&ilt[j],
+						&entry))
+				errw(1, "ReadProcessMemory(ILT[%zu])", j);
+			if (!entry)
+				break;
+
+			IMAGE_IMPORT_BY_NAME *import_by_name = lpBaseOfDll + entry;
+
+			if (!ReadProcessMemoryStringA(hProcess,
+						      &import_by_name->Name,
+						      &namebuf, &namebuf_sz))
+				errw(1, "%s: ReadProcessMemoryStringA", __func__);
+
+			for (size_t k = 0; p->hooks[k].name; k++) {
+				if (strcmp(namebuf, p->hooks[k].name))
+					continue;
+
+				WriteProcessMemoryForce(p->hProcess,
+							&iat[j],
+							&p->hooks[k].new_address,
+							sizeof(iat[j]));
+			}
+		}
+	}
+
+	free(namebuf);
+	free(descriptors);
+}
+
+static void patch_dll(struct proc *p, void *lpBaseOfDll)
+{
+	log_debugx("patching %s, lpBaseOfDll: %p\n",
+		   get_mapped_file_name(p->hProcess, lpBaseOfDll),
+		   lpBaseOfDll);
+
+	if (patch_entries)
+		patch_dll_exports(p, lpBaseOfDll);
+	else
+		patch_dll_imports(p, lpBaseOfDll);
 }
 
 static void injectlib_on_load(struct proc *p, void *lpBaseOfDll)
@@ -773,10 +889,11 @@ static void help(const char *argv0)
 {
 	fprintf(stderr,
 		"Usage:\n"
-		"%s [-d] [-l inject.dll] -- ./my_exe.exe my_exe_flags...\n"
+		"%s [-d] [-f] [-r] [-l inject.dll] -- ./my_exe.exe my_exe_flags...\n"
 		" -d\tenable debug logs\n"
 		" -l\tpath to library to inject\n"
-		" -f\tfollow fork\n",
+		" -f\tfollow fork\n"
+		" -r\tpatch hooks in IAT.\n",
 		argv0);
 }
 
@@ -784,7 +901,7 @@ int main(int argc, char **argv)
 {
 	int opt;
 
-	while ((opt = getopt(argc, argv, "dfl:")) != -1) {
+	while ((opt = getopt(argc, argv, "dfl:r")) != -1) {
 		switch (opt) {
 		case 'l':
 			injectlib = optarg;
@@ -794,6 +911,9 @@ int main(int argc, char **argv)
 			break;
 		case 'f':
 			follow_fork = 1;
+			break;
+		case 'r':
+			patch_entries = 0;
 			break;
 		default:
 			help(argv[0]);

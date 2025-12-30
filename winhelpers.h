@@ -1,0 +1,21 @@
+#ifndef WINHELPERS_H
+#define WINHELPERS_H
+
+#include <windows.h>
+
+int CompareFileHandles(HANDLE a, HANDLE b);
+
+#define ReadProcessMemoryCheck(HProcess, LpBaseAddress, LpBuffer) \
+	ReadProcessMemoryCheck_(HProcess, LpBaseAddress, LpBuffer, sizeof(*(LpBuffer)))
+BOOL ReadProcessMemoryCheck_(HANDLE hProcess, LPCVOID lpBaseAddress,
+			     LPVOID lpBuffer, SIZE_T nSize);
+
+char *ReadProcessMemoryStringA(HANDLE hProcess, LPVOID addr, LPSTR *pstr,
+			       SIZE_T *strsz);
+
+void WriteProcessMemoryForce(HANDLE hProcess, LPVOID lpBaseAddr,
+			     LPCVOID lpBuffer, SIZE_T nSize);
+
+char *GetMappedFileNameAStatic(HANDLE hProcess, LPVOID lpv);
+
+#endif

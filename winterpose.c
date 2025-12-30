@@ -5,10 +5,10 @@
 #include <unistd.h>
 
 #include <windows.h>
-#include <psapi.h>
 
 #include "rbtree.h"
 #include "utils.h"
+#include "winhelpers.h"
 #include "wine_internals.h"
 
 #define ARRSZE(X) (sizeof(X) / sizeof(*(X)))
@@ -148,147 +148,6 @@ static void trace_newproc(DWORD dwProcessId, HANDLE hProcess, HANDLE hThread)
 	rb_add(&p->node, &procs, proc_less);
 }
 
-static int CompareFileHandles(HANDLE a, HANDLE b)
-{
-	/* https://devblogs.microsoft.com/oldnewthing/20220128-00/?p=106201 */
-	FILE_ID_INFO file_id_info_a, file_id_info_b;
-	if (GetFileInformationByHandleEx(a,
-					 FileIdInfo,
-					 &file_id_info_a,
-					 sizeof(file_id_info_a))) {
-		if (!GetFileInformationByHandleEx(b,
-						  FileIdInfo,
-						  &file_id_info_b,
-						  sizeof(file_id_info_b)))
-			return 0;
-
-		return !memcmp(&file_id_info_a, &file_id_info_b, sizeof(file_id_info_a));
-	}
-	log_debugw("GetFileInformationByHandleEx");
-
-	BY_HANDLE_FILE_INFORMATION fi_a, fi_b;
-	if (GetFileInformationByHandle(a, &fi_a) &&
-	    !(((fi_a.nFileIndexHigh == 0) && (fi_a.nFileIndexLow == 0)) ||
-	      ((fi_a.nFileIndexHigh == ~0u) && (fi_a.nFileIndexLow == ~0u)))) {
-
-		if (!GetFileInformationByHandle(b, &fi_b))
-			return 0;
-
-		return (fi_a.nFileIndexHigh == fi_b.nFileIndexHigh) &&
-		       (fi_b.nFileIndexLow == fi_a.nFileIndexLow);
-
-	}
-	log_debugw("GetFileInformationByHandle");
-
-	/* CompareObjectHandles(di->hFile, hInjectlib)); */
-
-	errx(1, "CompareFileHandles");
-}
-
-static char *get_mapped_file_name(HANDLE hProcess, LPVOID lpv)
-{
-	static char fname[MAX_PATH];
-
-	if (!GetMappedFileNameA(hProcess, lpv, fname, sizeof(fname)))
-		errw(1, "GetMappedFileNameA");
-
-	return fname;
-}
-
-#define ReadProcessMemoryCheck(HProcess, LpBaseAddress, LpBuffer) \
-	ReadProcessMemoryCheck_(HProcess, LpBaseAddress, LpBuffer, sizeof(*(LpBuffer)))
-static BOOL ReadProcessMemoryCheck_(HANDLE hProcess, LPCVOID lpBaseAddress,
-				    LPVOID lpBuffer, SIZE_T nSize)
-{
-	size_t count;
-	BOOL ret = ReadProcessMemory(hProcess, lpBaseAddress, lpBuffer, nSize,
-				     &count);
-
-	return ret && (count == nSize);
-}
-
-/*
- * Read a char string from the remote process, and allocate it in the local
- * address space.
- *
- * If pstr and strsz are non-NULL, they are used for the allocation, and may be
- * realloc.
- *
- * Returns the allocated string.
- */
-static char *ReadProcessMemoryStringA(HANDLE hProcess, void *addr, char **pstr,
-				      size_t *strsz)
-{
-	const size_t SZ_INCREMENTS = 8;
-	size_t count;
-	size_t sz = strsz ? *strsz : 0;
-	char *buf = pstr ? *pstr : NULL;
-	size_t pos = 0;
-
-	int has_nul = 0;
-	do {
-		size_t to_read = sz - pos;
-
-		if (to_read < SZ_INCREMENTS) {
-			to_read = SZ_INCREMENTS;
-			buf = xrealloc(buf, pos + to_read);
-
-			sz = pos + to_read;
-		}
-
-		if (!ReadProcessMemory(hProcess,
-				       addr + pos,
-				       buf + pos,
-				       to_read,
-				       &count)) {
-			warnw("ReadProcessMemory(String)");
-			break;
-		}
-
-		has_nul = memchr(buf + pos, 0, count) != NULL;
-
-		pos += count;
-	} while (!has_nul);
-
-	if (!has_nul) {
-		free(buf);
-		buf = NULL;
-	}
-
-	if (strsz)
-		*strsz = sz;
-
-	if (pstr)
-		*pstr = buf;
-
-	return buf;
-}
-
-/*
- * Exactly as WriteProcessMemory, but:
- *  - Sets page permissions as writable before writting (and restore them after)
- *  - Dies if an error happen.
- *  - Do not output lpNumberOfBytesWritten, but dies if it differs from nSize.
- */
-static void WriteProcessMemoryForce(HANDLE hProcess, LPVOID lpBaseAddr,
-				    LPCVOID lpBuffer, SIZE_T nSize)
-{
-	DWORD prot = PAGE_READWRITE;
-	if (!VirtualProtectEx(hProcess, lpBaseAddr, nSize, prot, &prot))
-		errw(1, "%s: VirtualProtectEx (1)", __func__);
-
-	size_t written = 0;
-	if (!WriteProcessMemory(hProcess, lpBaseAddr, lpBuffer, nSize, &written))
-		errw(1, "%s: WriteProcessMemory", __func__);
-
-	if (written != nSize)
-		errx(1, "%s: WriteProcessMemory: %zu bytes written (%zu expected)",
-		     __func__, written, nSize);
-
-	if (!VirtualProtectEx(hProcess, lpBaseAddr, nSize, prot, &prot))
-		errw(1, "%s: VirtualProtectEx (2)", __func__);
-}
-
 static int handle_CREATE_PROCESS_DEBUG_EVENT(DEBUG_EVENT *ev)
 {
 	CREATE_PROCESS_DEBUG_INFO *di = &ev->u.CreateProcessInfo;
@@ -407,7 +266,7 @@ static int export_dir_name(HANDLE hProcess, void *lpBaseOfDll,
 				    &name)) {
 		warnw("ReadProcessMemory(name) in %s at "
 		      "address_of_names[%zu]",
-		      get_mapped_file_name(hProcess, lpBaseOfDll), i);
+		      GetMappedFileNameAStatic(hProcess, lpBaseOfDll), i);
 		return -1;
 	}
 
@@ -416,7 +275,7 @@ static int export_dir_name(HANDLE hProcess, void *lpBaseOfDll,
 				     namebuf,
 				     namebuf_sz)) {
 		warnw("ReadProcessMemoryStringA in %s at offset " PRIu32,
-		      get_mapped_file_name(hProcess, lpBaseOfDll), name);
+		      GetMappedFileNameAStatic(hProcess, lpBaseOfDll), name);
 		return -1;
 	}
 
@@ -444,7 +303,7 @@ static void *export_dir_function(HANDLE hProcess, void *lpBaseOfDll,
 				    &ordinal)) {
 		warnw("ReadProcessMemory(ordinal) in %s at "
 		      "address_of_name_ordinals[%zu]",
-		      get_mapped_file_name(hProcess, lpBaseOfDll), i);
+		      GetMappedFileNameAStatic(hProcess, lpBaseOfDll), i);
 		return NULL;
 	}
 
@@ -454,7 +313,7 @@ static void *export_dir_function(HANDLE hProcess, void *lpBaseOfDll,
 				    &function)) {
 		warnw("ReadProcessMemory(function) in %s at "
 		      "address_of_functions[" PRIu16 "]",
-		      get_mapped_file_name(hProcess, lpBaseOfDll), ordinal);
+		      GetMappedFileNameAStatic(hProcess, lpBaseOfDll), ordinal);
 		return NULL;
 	}
 
@@ -754,7 +613,7 @@ static void patch_dll_imports(struct proc *p, void *lpBaseOfDll)
 static void patch_dll(struct proc *p, void *lpBaseOfDll)
 {
 	log_debugx("patching %s, lpBaseOfDll: %p\n",
-		   get_mapped_file_name(p->hProcess, lpBaseOfDll),
+		   GetMappedFileNameAStatic(p->hProcess, lpBaseOfDll),
 		   lpBaseOfDll);
 
 	if (patch_entries)
@@ -797,7 +656,7 @@ static int handle_LOAD_DLL_DEBUG_EVENT(DEBUG_EVENT *ev)
 		errx(1, "%s: trace_getproc", __func__);
 
 	log_debugx("load %s, lpBaseOfDll: %p",
-		   get_mapped_file_name(p->hProcess, di->lpBaseOfDll),
+		   GetMappedFileNameAStatic(p->hProcess, di->lpBaseOfDll),
 		   di->lpBaseOfDll);
 
 	/* TODO: Use LdrLoadDll ? */

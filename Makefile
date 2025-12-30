@@ -2,7 +2,7 @@ CFLAGS=-std=c99 -Wall -Wextra
 CC=x86_64-w64-mingw32-cc
 
 BIN=winterpose.exe
-OBJS=winterpose.o stubs.o utils.o wine_internals.o rbtree.o
+OBJS=winterpose.o stubs.o utils.o wine_internals.o rbtree.o winhelpers.o
 
 MAN=$(BIN:.exe=.1)
 DEPS=$(OBJS:.o=.d)

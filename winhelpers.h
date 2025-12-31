@@ -18,4 +18,12 @@ void WriteProcessMemoryForce(HANDLE hProcess, LPVOID lpBaseAddr,
 
 char *GetMappedFileNameAStatic(HANDLE hProcess, LPVOID lpv);
 
+BOOL CreateProcessAArray(LPCSTR lpApplicationName, LPSTR *lppCommandLine,
+			 LPSECURITY_ATTRIBUTES lpProcessAttributes,
+			 LPSECURITY_ATTRIBUTES lpThreadAttributes,
+			 BOOL bInheritHandles, DWORD dwCreationFlags,
+			 LPVOID lpEnvironment, LPCSTR lpCurrentDirectory,
+			 LPSTARTUPINFOA lpStartupInfo,
+			 LPPROCESS_INFORMATION lpProcessInformation);
+
 #endif

@@ -725,25 +725,6 @@ static void debug_loop(void)
 	errw(1, "WaitForDebugEvent");
 }
 
-static char *make_command_line(char **argvp)
-{
-	char *ret = calloc(1, sizeof(*ret));
-	size_t bufsz = 1;
-
-	while (*argvp) {
-		bufsz += strlen(*argvp) + 1;
-
-		ret = xrealloc(ret, bufsz);
-
-		strcat(ret, *argvp);
-		strcat(ret, " ");
-
-		argvp++;
-	}
-
-	return ret;
-}
-
 static void help(const char *argv0)
 {
 	fprintf(stderr,
@@ -801,21 +782,17 @@ int main(int argc, char **argv)
 	};
 	PROCESS_INFORMATION pi = {};
 
-	char *lpCommandLine = make_command_line(&argv[optind]);
-
-	if (!CreateProcessA(argv[optind]	/* lpApplicationName */,
-			    lpCommandLine,
-			    NULL		/* lpProcessAttributes */,
-			    NULL		/* lpThreadAttributes */,
-			    TRUE		/* bInheritHandles */,
-			    dwCreationFlags,
-			    NULL		/* lpEnvironment */,
-			    NULL		/* lpCurrentDirectory */,
-			    &startupInfo,
-			    &pi))
-		errw(1, "CreateProcessA(%s, %s)", argv[optind], lpCommandLine);
-
-	free(lpCommandLine);
+	if (!CreateProcessAArray(argv[optind]	/* lpApplicationName */,
+				 &argv[optind],
+				 NULL		/* lpProcessAttributes */,
+				 NULL		/* lpThreadAttributes */,
+				 TRUE		/* bInheritHandles */,
+				 dwCreationFlags,
+				 NULL		/* lpEnvironment */,
+				 NULL		/* lpCurrentDirectory */,
+				 &startupInfo,
+				 &pi))
+		errw(1, "CreateProcessAArray(%s)", argv[optind]);
 
 	trace_newproc(pi.dwProcessId, pi.hProcess, pi.hThread);
 

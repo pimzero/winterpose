@@ -1,3 +1,5 @@
+#include <string.h>
+
 #include <windows.h>
 #include <psapi.h>
 
@@ -141,4 +143,83 @@ char *GetMappedFileNameAStatic(HANDLE hProcess, LPVOID lpv)
 		errw(1, "GetMappedFileNameA");
 
 	return fname;
+}
+
+static size_t escape_arg(const char *arg, char *out)
+{
+	if (strpbrk(arg, " \t\n\v\"") || arg[0] == '\0') {
+		char *p = out;
+
+		if (out)
+			*p = '"';
+		p++;
+		while (*arg) {
+			if (*arg == '\\' || *arg == '"') {
+				if (out)
+					*p = '\\';
+				p++;
+			}
+			if (out)
+				*p = *arg;
+			p++;
+
+			arg++;
+		}
+
+		if (out)
+			*p = '"';
+		p++;
+
+		return p - out;
+	} else {
+		size_t len = strlen(arg);
+
+		if (out)
+			memcpy(out, arg, len);
+
+		return len;
+	}
+}
+
+/*
+ * This function is identical to CreateProcessA, except for the lppCommandLine,
+ * which takes a null-terminated array of string.
+ */
+BOOL CreateProcessAArray(LPCSTR lpApplicationName, LPSTR *lppCommandLine,
+			 LPSECURITY_ATTRIBUTES lpProcessAttributes,
+			 LPSECURITY_ATTRIBUTES lpThreadAttributes,
+			 BOOL bInheritHandles, DWORD dwCreationFlags,
+			 LPVOID lpEnvironment, LPCSTR lpCurrentDirectory,
+			 LPSTARTUPINFOA lpStartupInfo,
+			 LPPROCESS_INFORMATION lpProcessInformation)
+{
+	/*
+	 * https://learn.microsoft.com/en-us/archive/blogs/twistylittlepassagesallalike/everyone-quotes-command-line-arguments-the-wrong-way
+	 * https://devblogs.microsoft.com/oldnewthing/20100917-00/?p=12833
+	 */
+
+	size_t size = 0;
+
+	for (size_t i = 0; lppCommandLine[i]; i++)
+		size += escape_arg(lppCommandLine[i], NULL) + 1;
+
+	LPSTR lpCommandLine = xmalloc(size + 1);
+	LPSTR ptr = lpCommandLine;
+
+	for (size_t i = 0; lppCommandLine[i]; i++) {
+		if (i)
+			*(ptr++) = ' ';
+
+		ptr += escape_arg(lppCommandLine[i], ptr);
+	}
+
+	BOOL ret = CreateProcessA(lpApplicationName, lpCommandLine,
+				  lpProcessAttributes, lpThreadAttributes,
+				  bInheritHandles, dwCreationFlags,
+				  lpEnvironment, lpCurrentDirectory,
+				  lpStartupInfo, lpProcessInformation);
+
+	free(lpCommandLine);
+
+	return ret;
 }

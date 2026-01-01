@@ -9,7 +9,6 @@
 #include "rbtree.h"
 #include "utils.h"
 #include "winhelpers.h"
-#include "wine_internals.h"
 
 #define ARRSZE(X) (sizeof(X) / sizeof(*(X)))
 

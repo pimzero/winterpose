@@ -121,6 +121,12 @@ static void trace_rmproc(DEBUG_EVENT *ev)
 
 	struct proc *p = rb_entry(node, struct proc, node);
 
+	if (!CloseHandle(p->hProcess))
+			errw(1, "%s: CloseHandle(hProcess)", __func__);
+
+	if (!CloseHandle(p->hThread))
+			errw(1, "%s: CloseHandle(hThread)", __func__);
+
 	/* We don't keep references to proc, so free here. */
 	struct proc_dll *dll, *tmp;
 	rbtree_postorder_for_each_entry_safe(dll, tmp, &p->dlls, node)
@@ -189,6 +195,14 @@ static int handle_CREATE_PROCESS_DEBUG_EVENT(DEBUG_EVENT *ev)
 	}
 
 	CloseHandle(di->hFile);
+
+	return 0;
+}
+
+static int handle_CREATE_THREAD_DEBUG_EVENT(DEBUG_EVENT *ev)
+{
+	CREATE_PROCESS_DEBUG_INFO *di = &ev->u.CreateProcessInfo;
+	CloseHandle(di->hThread);
 
 	return 0;
 }
@@ -540,12 +554,6 @@ static void patch_dll_exports(struct proc *p, void *lpBaseOfDll)
 	}
 }
 
-/*
- * TODO:
- * - Bind (BindImageEx) ?
- * - Delay-loaded DLLs
- * - Forwards (https://devblogs.microsoft.com/oldnewthing/20060719-24/?p=30473)
- */
 static void patch_dll_imports(struct proc *p, void *lpBaseOfDll)
 {
 	HANDLE hProcess = p->hProcess;
@@ -703,6 +711,7 @@ static void debug_loop(void)
 		X(LOAD_DLL_DEBUG_EVENT),
 		X(UNLOAD_DLL_DEBUG_EVENT),
 		X(CREATE_PROCESS_DEBUG_EVENT),
+		X(CREATE_THREAD_DEBUG_EVENT),
 		X(EXIT_PROCESS_DEBUG_EVENT),
 #undef X
 	};
@@ -794,10 +803,5 @@ int main(int argc, char **argv)
 				 &pi))
 		errw(1, "CreateProcessAArray(%s)", argv[optind]);
 
-	trace_newproc(pi.dwProcessId, pi.hProcess, pi.hThread);
-
 	debug_loop();
-
-	CloseHandle(pi.hProcess);
-	CloseHandle(pi.hThread);
 }

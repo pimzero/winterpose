@@ -18,7 +18,7 @@ static DWORD WINAPI my_thread(LPVOID lpParameter)
 	return 0;
 }
 
-int main(int argc, char **argv)
+int wmain(int argc, wchar_t **argv)
 {
 	(void) argc;
 
@@ -37,13 +37,15 @@ int main(int argc, char **argv)
 	WaitForSingleObject(hThread, INFINITE);
 
 	if (!kind_recursive) {
-		const char *new_env[] = {
-			"TEST_RECURSIVE=1",
+		const wchar_t *new_env[] = {
+			L"TEST_RECURSIVE=1",
 			NULL,
 		};
 		intptr_t hProcess = 0;
-		if ((hProcess = _spawnve(_P_NOWAIT, argv[0], (void *)argv, new_env)) == -1)
-			fprintf(stderr, "_spawnv %d\n", errno);
+		if ((hProcess = _wspawnve(_P_NOWAIT, argv[0], (void *)argv, new_env)) == -1) {
+			fprintf(stderr, "_spawnv %s\n", strerror(errno));
+			fwprintf(stderr, L"cmd: %s\n", argv[0]);
+		}
 
 		if (_cwait(NULL, hProcess, 0) == -1)
 			fprintf(stderr, "_cwait %d\n", errno);

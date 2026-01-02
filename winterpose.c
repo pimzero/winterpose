@@ -12,7 +12,7 @@
 
 #define ARRSZE(X) (sizeof(X) / sizeof(*(X)))
 
-static const char* injectlib;
+static const wchar_t* injectlib;
 static int follow_fork = 0;
 static int patch_entries = 1;
 
@@ -54,7 +54,7 @@ struct proc {
 	HANDLE hProcess, hThread;
 
 	/* Pointers to useful functions in tracee address space (for codegen) */
-	void *pLoadLibraryA;
+	void *pLoadLibraryW;
 	void *pVirtualFree;
 
 	/* map of dlls loaded before our library is loaded */
@@ -277,9 +277,9 @@ static int export_dir_name(HANDLE hProcess, void *lpBaseOfDll,
 	if (!ReadProcessMemoryCheck(hProcess,
 				    &address_of_names[i],
 				    &name)) {
-		warnw("ReadProcessMemory(name) in %s at "
+		warnw("ReadProcessMemory(name) in %ls at "
 		      "address_of_names[%zu]",
-		      GetMappedFileNameAStatic(hProcess, lpBaseOfDll), i);
+		      GetMappedFileNameWStatic(hProcess, lpBaseOfDll), i);
 		return -1;
 	}
 
@@ -287,8 +287,8 @@ static int export_dir_name(HANDLE hProcess, void *lpBaseOfDll,
 				     lpBaseOfDll + name,
 				     namebuf,
 				     namebuf_sz)) {
-		warnw("ReadProcessMemoryStringA in %s at offset " PRIu32,
-		      GetMappedFileNameAStatic(hProcess, lpBaseOfDll), name);
+		warnw("ReadProcessMemoryStringA in %ls at offset " PRIu32,
+		      GetMappedFileNameWStatic(hProcess, lpBaseOfDll), name);
 		return -1;
 	}
 
@@ -314,9 +314,9 @@ static void *export_dir_function(HANDLE hProcess, void *lpBaseOfDll,
 	if (!ReadProcessMemoryCheck(hProcess,
 				    &address_of_name_ordinals[i],
 				    &ordinal)) {
-		warnw("ReadProcessMemory(ordinal) in %s at "
+		warnw("ReadProcessMemory(ordinal) in %ls at "
 		      "address_of_name_ordinals[%zu]",
-		      GetMappedFileNameAStatic(hProcess, lpBaseOfDll), i);
+		      GetMappedFileNameWStatic(hProcess, lpBaseOfDll), i);
 		return NULL;
 	}
 
@@ -324,9 +324,9 @@ static void *export_dir_function(HANDLE hProcess, void *lpBaseOfDll,
 	if (!ReadProcessMemoryCheck(hProcess,
 				    &address_of_functions[ordinal],
 				    &function)) {
-		warnw("ReadProcessMemory(function) in %s at "
+		warnw("ReadProcessMemory(function) in %ls at "
 		      "address_of_functions[" PRIu16 "]",
-		      GetMappedFileNameAStatic(hProcess, lpBaseOfDll), ordinal);
+		      GetMappedFileNameWStatic(hProcess, lpBaseOfDll), ordinal);
 		return NULL;
 	}
 
@@ -471,19 +471,19 @@ static void do_inject(struct proc *p)
 	extern void *pinjectlibstr;
 	extern const char inject_data[];
 	extern const char inject_data_end[];
-	extern void *pLoadLibraryA;
+	extern void *pLoadLibraryW;
 	extern void *pVirtualFree;
 
-	pLoadLibraryA = p->pLoadLibraryA;
+	pLoadLibraryW = p->pLoadLibraryW;
 	pVirtualFree = p->pVirtualFree;
 
-	pinjectlibstr = VirtualAllocEx(p->hProcess, NULL, strlen(injectlib) + 1,
-				       MEM_COMMIT|MEM_RESERVE, PAGE_READWRITE);
-	if (!pinjectlibstr)
+	p->injectlibstr_sz = (wcslen(injectlib) + 1) * sizeof(wchar_t);
+	p->injectlibstr = VirtualAllocEx(p->hProcess, NULL, p->injectlibstr_sz,
+					 MEM_COMMIT|MEM_RESERVE, PAGE_READWRITE);
+	if (!p->injectlibstr)
 		errw(1, "VirtualAllocEx");
 
-	p->injectlibstr = pinjectlibstr;
-	p->injectlibstr_sz = strlen(injectlib) + 1;
+	pinjectlibstr = p->injectlibstr;
 
 	log_debugx("pinjectlibstr alloc: %p", pinjectlibstr);
 
@@ -619,8 +619,8 @@ static void patch_dll_imports(struct proc *p, void *lpBaseOfDll)
 
 static void patch_dll(struct proc *p, void *lpBaseOfDll)
 {
-	log_debugx("patching %s, lpBaseOfDll: %p\n",
-		   GetMappedFileNameAStatic(p->hProcess, lpBaseOfDll),
+	log_debugx("patching %ls, lpBaseOfDll: %p\n",
+		   GetMappedFileNameWStatic(p->hProcess, lpBaseOfDll),
 		   lpBaseOfDll);
 
 	if (patch_entries)
@@ -662,22 +662,22 @@ static int handle_LOAD_DLL_DEBUG_EVENT(DEBUG_EVENT *ev)
 	if (!p)
 		errx(1, "%s: trace_getproc", __func__);
 
-	log_debugx("load %s, lpBaseOfDll: %p",
-		   GetMappedFileNameAStatic(p->hProcess, di->lpBaseOfDll),
+	log_debugx("load %ls, lpBaseOfDll: %p",
+		   GetMappedFileNameWStatic(p->hProcess, di->lpBaseOfDll),
 		   di->lpBaseOfDll);
 
 	/* TODO: Use LdrLoadDll ? */
-	if (!p->pLoadLibraryA)
-		p->pLoadLibraryA =
-			find_function(p, di->lpBaseOfDll, "LoadLibraryA");
+	if (!p->pLoadLibraryW)
+		p->pLoadLibraryW =
+			find_function(p, di->lpBaseOfDll, "LoadLibraryW");
 
 	if (!p->pVirtualFree)
 		p->pVirtualFree =
 			find_function(p, di->lpBaseOfDll, "VirtualFree");
 
-	if (!p->injected && p->pLoadLibraryA && p->pVirtualFree) {
-		log_debugx("LoadLibraryA: %p, VirtualFree: %p",
-			   p->pLoadLibraryA, p->pVirtualFree);
+	if (!p->injected && p->pLoadLibraryW && p->pVirtualFree) {
+		log_debugx("LoadLibraryW: %p, VirtualFree: %p",
+			   p->pLoadLibraryW, p->pVirtualFree);
 		do_inject(p);
 		p->injected = 1;
 	}
@@ -733,45 +733,59 @@ static void debug_loop(void)
 	errw(1, "WaitForDebugEvent");
 }
 
-static void help(const char *argv0)
+static void help(const wchar_t *argv0)
 {
-	fprintf(stderr,
-		"Usage:\n"
-		"%s [-d] [-f] [-r] [-l inject.dll] -- ./my_exe.exe my_exe_flags...\n"
-		" -d\tenable debug logs\n"
-		" -l\tpath to library to inject\n"
-		" -f\tfollow fork\n"
-		" -r\tpatch hooks in IAT.\n",
-		argv0);
+	fwprintf(stderr,
+		 L"Usage:\n"
+		 "%s [-d] [-f] [-r] [-l inject.dll] -- ./my_exe.exe my_exe_flags...\n"
+		 " -d\tenable debug logs\n"
+		 " -l\tpath to library to inject\n"
+		 " -f\tfollow fork\n"
+		 " -r\tpatch hooks in IAT.\n",
+		 argv0);
 }
 
-int main(int argc, char **argv)
+static wchar_t **parse_args(wchar_t **argv)
 {
-	int opt;
+	while (*argv) {
+		const wchar_t *p = *argv;
+		if (p[0] != L'-')
+			break;
 
-	while ((opt = getopt(argc, argv, "dfl:r")) != -1) {
-		switch (opt) {
-		case 'l':
-			injectlib = optarg;
+		argv++;
+
+		if (!wcscmp(p, L"--")) {
 			break;
-		case 'd':
+		} else if (!wcscmp(p, L"-l")) {
+			if (!*argv)
+				errx(1, "-l: Missing library path");
+			injectlib = *argv;
+			argv++;
+		} else if (!wcscmp(p, L"-d")) {
 			log_debug_enable = 1;
-			break;
-		case 'f':
+		} else if (!wcscmp(p, L"-f")) {
 			follow_fork = 1;
-			break;
-		case 'r':
+		} else if (!wcscmp(p, L"-r")) {
 			patch_entries = 0;
-			break;
-		default:
+		} else {
+			warnx("Unrecognized \"%s\" flag.", p);
 			help(argv[0]);
 			exit(1);
 		}
 	}
+
+	return argv;
+}
+
+int wmain(int argc, wchar_t **argv)
+{
+	(void) argc;
+
+	wchar_t **cmdline = parse_args(argv + 1);
 	if (!injectlib)
 		errx(1, "missing -l flag");
 
-	hInjectlib = CreateFileA(injectlib,
+	hInjectlib = CreateFileW(injectlib,
 				 GENERIC_READ,
 				 FILE_SHARE_READ,
 				 NULL /* lpSecurityAttributes */,
@@ -779,19 +793,19 @@ int main(int argc, char **argv)
 				 FILE_ATTRIBUTE_NORMAL,
 				 NULL /* hTemplateFile */);
 	if (hInjectlib == INVALID_HANDLE_VALUE)
-		errw(1, "CreateFileA(%s)", injectlib);
+		errw(1, "CreateFileW(%s)", injectlib);
 
 	DWORD dwCreationFlags = DEBUG_PROCESS;
 	if (!follow_fork)
 		dwCreationFlags |= DEBUG_ONLY_THIS_PROCESS;
 
-	STARTUPINFOA startupInfo = {
+	STARTUPINFOW startupInfo = {
 		.cb = sizeof(startupInfo),
 	};
 	PROCESS_INFORMATION pi = {};
 
-	if (!CreateProcessAArray(argv[optind]	/* lpApplicationName */,
-				 &argv[optind],
+	if (!CreateProcessWArray(cmdline[0]	/* lpApplicationName */,
+				 cmdline,
 				 NULL		/* lpProcessAttributes */,
 				 NULL		/* lpThreadAttributes */,
 				 TRUE		/* bInheritHandles */,
@@ -803,4 +817,6 @@ int main(int argc, char **argv)
 		errw(1, "CreateProcessAArray(%s)", argv[optind]);
 
 	debug_loop();
+
+	return 0;
 }

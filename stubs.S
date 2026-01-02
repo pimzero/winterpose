@@ -13,7 +13,7 @@ jmp_abs_data_end:
 
 .global inject_data
 .global pinjectlibstr
-.global pLoadLibraryA
+.global pLoadLibraryW
 .global pVirtualFree
 .global inject_data_end
 
@@ -27,9 +27,9 @@ sub $8, %rsp
 movabs $0, %rcx
 pinjectlibstr = . - 8
 
-/* movabs pLoadLibraryA, %rax */
+/* movabs pLoadLibraryW, %rax */
 movabs $0, %rax
-pLoadLibraryA = . - 8
+pLoadLibraryW = . - 8
 
 call *%rax
 

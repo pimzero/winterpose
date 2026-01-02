@@ -1,5 +1,6 @@
 CFLAGS=-std=c99 -Wall -Wextra
 CC=x86_64-w64-mingw32-cc
+LDFLAGS=-municode
 
 BIN=winterpose.exe
 OBJS=winterpose.o stubs.o utils.o rbtree.o winhelpers.o

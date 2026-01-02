@@ -1,4 +1,5 @@
 #include <string.h>
+#include <stdio.h>
 
 #include <windows.h>
 #include <psapi.h>
@@ -135,28 +136,28 @@ void WriteProcessMemoryForce(HANDLE hProcess, LPVOID lpBaseAddr,
 		errw(1, "%s: VirtualProtectEx (2)", __func__);
 }
 
-char *GetMappedFileNameAStatic(HANDLE hProcess, LPVOID lpv)
+LPCWSTR GetMappedFileNameWStatic(HANDLE hProcess, LPVOID lpv)
 {
-	static char fname[MAX_PATH];
+	static wchar_t fname[MAX_PATH];
 
-	if (!GetMappedFileNameA(hProcess, lpv, fname, sizeof(fname)))
-		errw(1, "GetMappedFileNameA");
+	if (!GetMappedFileNameW(hProcess, lpv, fname, sizeof(fname) / sizeof(fname[0])))
+		errw(1, "GetMappedFileNameW");
 
 	return fname;
 }
 
-static size_t escape_arg(const char *arg, char *out)
+static size_t escape_arg(const wchar_t *arg, wchar_t *out)
 {
-	if (strpbrk(arg, " \t\n\v\"") || arg[0] == '\0') {
-		char *p = out;
+	if (wcspbrk(arg, L" \t\n\v\"") || arg[0] == L'\0') {
+		wchar_t *p = out;
 
 		if (out)
-			*p = '"';
+			*p = L'"';
 		p++;
 		while (*arg) {
-			if (*arg == '\\' || *arg == '"') {
+			if (*arg == L'\\' || *arg == L'"') {
 				if (out)
-					*p = '\\';
+					*p = L'\\';
 				p++;
 			}
 			if (out)
@@ -167,30 +168,30 @@ static size_t escape_arg(const char *arg, char *out)
 		}
 
 		if (out)
-			*p = '"';
+			*p = L'"';
 		p++;
 
 		return p - out;
 	} else {
-		size_t len = strlen(arg);
+		size_t len = wcslen(arg);
 
 		if (out)
-			memcpy(out, arg, len);
+			memcpy(out, arg, len * sizeof(*out));
 
 		return len;
 	}
 }
 
 /*
- * This function is identical to CreateProcessA, except for the lppCommandLine,
+ * This function is identical to CreateProcessW, except for the lppCommandLine,
  * which takes a null-terminated array of string.
  */
-BOOL CreateProcessAArray(LPCSTR lpApplicationName, LPSTR *lppCommandLine,
+BOOL CreateProcessWArray(LPCWSTR lpApplicationName, LPWSTR *lppCommandLine,
 			 LPSECURITY_ATTRIBUTES lpProcessAttributes,
 			 LPSECURITY_ATTRIBUTES lpThreadAttributes,
 			 BOOL bInheritHandles, DWORD dwCreationFlags,
-			 LPVOID lpEnvironment, LPCSTR lpCurrentDirectory,
-			 LPSTARTUPINFOA lpStartupInfo,
+			 LPVOID lpEnvironment, LPCWSTR lpCurrentDirectory,
+			 LPSTARTUPINFOW lpStartupInfo,
 			 LPPROCESS_INFORMATION lpProcessInformation)
 {
 	/*
@@ -203,17 +204,18 @@ BOOL CreateProcessAArray(LPCSTR lpApplicationName, LPSTR *lppCommandLine,
 	for (size_t i = 0; lppCommandLine[i]; i++)
 		size += escape_arg(lppCommandLine[i], NULL) + 1;
 
-	LPSTR lpCommandLine = xmalloc(size + 1);
-	LPSTR ptr = lpCommandLine;
+	LPWSTR lpCommandLine = xmalloc((size + 1) * sizeof(*lpCommandLine));
+	LPWSTR ptr = lpCommandLine;
 
 	for (size_t i = 0; lppCommandLine[i]; i++) {
 		if (i)
-			*(ptr++) = ' ';
+			*(ptr++) = L' ';
 
 		ptr += escape_arg(lppCommandLine[i], ptr);
+		*ptr = L'\0';
 	}
 
-	BOOL ret = CreateProcessA(lpApplicationName, lpCommandLine,
+	BOOL ret = CreateProcessW(lpApplicationName, lpCommandLine,
 				  lpProcessAttributes, lpThreadAttributes,
 				  bInheritHandles, dwCreationFlags,
 				  lpEnvironment, lpCurrentDirectory,

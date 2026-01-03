@@ -44,7 +44,7 @@ static void vwarnw(const char *fmt, va_list args)
 			(LPSTR) &msgBuf,
 			0,
 			NULL)) {
-		fprintf(stderr, ": %s\n", msgBuf);
+		fprintf(stderr, ": %s", msgBuf);
 	} else {
 		fprintf(stderr, ": GetLastError() = %ld\n", dw);
 	}

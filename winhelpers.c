@@ -140,8 +140,10 @@ LPCWSTR GetMappedFileNameWStatic(HANDLE hProcess, LPVOID lpv)
 {
 	static wchar_t fname[MAX_PATH];
 
-	if (!GetMappedFileNameW(hProcess, lpv, fname, sizeof(fname) / sizeof(fname[0])))
-		errw(1, "GetMappedFileNameW");
+	if (!GetMappedFileNameW(hProcess, lpv, fname, sizeof(fname) / sizeof(fname[0]))) {
+		warnw("GetMappedFileNameW");
+		wcscpy(fname, L"???");
+	}
 
 	return fname;
 }

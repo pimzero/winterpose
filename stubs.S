@@ -18,11 +18,6 @@ jmp_abs_data_end:
 .global inject_data_end
 
 inject_data:
-/*
- * Align stack on 16byes
- * (https://learn.microsoft.com/en-us/cpp/build/stack-usage?view=msvc-170)
- */
-sub $8, %rsp
 /* movabs pinjectlibstr, %rcx */
 movabs $0, %rcx
 pinjectlibstr = . - 8
@@ -31,12 +26,21 @@ pinjectlibstr = . - 8
 movabs $0, %rax
 pLoadLibraryW = . - 8
 
+/*
+ * Align stack on 16byes + Home area
+ * (https://learn.microsoft.com/en-us/cpp/build/stack-usage?view=msvc-170)
+ */
+sub $0x28, %rsp
+
 call *%rax
 
-add $8, %rsp
+add $0x28, %rsp
 
-/* Tail call to VirtualFree(inject_data, inject_data_end - inject_data,
- * MEM_DECOMMIT) to free this code. */
+/*
+ * Tail call to VirtualFree(inject_data, inject_data_end - inject_data,
+ * MEM_DECOMMIT) to free this code.
+ */
+
 #define MEM_DECOMMIT 0x00004000
 
 lea inject_data(%rip), %rcx

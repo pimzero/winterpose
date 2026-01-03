@@ -6,7 +6,7 @@ winterpose - Like LD_PRELOAD but for Wine (and maybe Windows ?)
 
 # SYNOPSIS
 
-*./winterpose.exe* [*-d*] *-l* _path/to/lib.dll_ _my_exe.exe_ [_ARGS..._]
+*./winterpose.exe* [*-d*] [*-f*] [*-r*] *-l* _path/to/lib.dll_ _my_exe.exe_ [_ARGS..._]
 
 # DESCRIPTION
 
@@ -28,8 +28,8 @@ in _my_exe.exe_.
 	points.
 
 	This allows us to call the function from the injected library. Note that
-	this means that function pointers can call the original function
-	directly (e.g. pointers obtained with GetProcAddress).
+	this means that calls no going through the IAT can call the original
+	function directly (e.g. function pointers obtained with GetProcAddress).
 
 # BUILING AN INJECT DLL
 

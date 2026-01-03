@@ -120,11 +120,13 @@ static void trace_rmproc(DEBUG_EVENT *ev)
 
 	struct proc *p = rb_entry(node, struct proc, node);
 
-	if (!CloseHandle(p->hProcess))
-			errw(1, "%s: CloseHandle(hProcess)", __func__);
-
 	if (!CloseHandle(p->hThread))
-			errw(1, "%s: CloseHandle(hThread)", __func__);
+			warnw("%s: CloseHandle(hThread: %p)", __func__,
+			      p->hThread);
+
+	if (!CloseHandle(p->hProcess))
+			warnw("%s: CloseHandle(hProcess: %p)", __func__,
+			      p->hProcess);
 
 	/* We don't keep references to proc, so free here. */
 	struct proc_dll *dll, *tmp;
@@ -140,7 +142,7 @@ static void trace_rmproc(DEBUG_EVENT *ev)
 	free(p);
 }
 
-static void trace_newproc(DWORD dwProcessId, HANDLE hProcess, HANDLE hThread)
+static int trace_newproc(DWORD dwProcessId, HANDLE hProcess, HANDLE hThread)
 {
 	struct proc *p = xmalloc(sizeof(*p));
 
@@ -151,9 +153,11 @@ static void trace_newproc(DWORD dwProcessId, HANDLE hProcess, HANDLE hThread)
 	p->dwProcessId = dwProcessId;
 
 	rb_add(&p->node, &procs, proc_less);
+
+	return 0;
 }
 
-static int handle_CREATE_PROCESS_DEBUG_EVENT(DEBUG_EVENT *ev)
+static DWORD handle_CREATE_PROCESS_DEBUG_EVENT(DEBUG_EVENT *ev)
 {
 	CREATE_PROCESS_DEBUG_INFO *di = &ev->u.CreateProcessInfo;
 
@@ -162,23 +166,27 @@ static int handle_CREATE_PROCESS_DEBUG_EVENT(DEBUG_EVENT *ev)
 	if (follow_fork) {
 		if (di->hProcess == NULL) {
 			warnx("CREATE_PROCESS_DEBUG_EVENT: di->hProcess == NULL");
-			return 0;
+			return DBG_CONTINUE;
 		}
 
 		if (di->hThread == NULL) {
 			warnx("CREATE_PROCESS_DEBUG_EVENT: di->hThread == NULL");
-			return 0;
+			return DBG_CONTINUE;
 		}
 
 		DWORD dwProcessId = GetProcessId(di->hProcess);
 		if (!dwProcessId)
 			errw(1, "GetProcessId");
 
-		DWORD dwThreadId = GetThreadId(di->hThread);
-		if (!dwThreadId)
-			errw(1, "GetThreadId");
-
-		trace_newproc(dwProcessId, di->hProcess, di->hThread);
+		if (trace_newproc(dwProcessId, di->hProcess, di->hThread) < 0) {
+			warnx("Process %" PRIu32 " already registerd", dwProcessId);
+			if (!CloseHandle(di->hProcess))
+				warnw("%s: CloseHandle(hProcess: %p)", __func__,
+				      di->hProcess);
+			if (!CloseHandle(di->hThread))
+				warnw("%s: CloseHandle(hThread: %p)", __func__,
+				      di->hThread);
+		}
 	}
 
 	if (!patch_entries) {
@@ -193,28 +201,31 @@ static int handle_CREATE_PROCESS_DEBUG_EVENT(DEBUG_EVENT *ev)
 		rb_add(&dll->node, &p->dlls, proc_dll_less);
 	}
 
-	CloseHandle(di->hFile);
+	if (!CloseHandle(di->hFile))
+		warnw("%s: CloseHandle(hFile: %p)", __func__, di->hFile);
 
-	return 0;
+	return DBG_CONTINUE;
 }
 
-static int handle_CREATE_THREAD_DEBUG_EVENT(DEBUG_EVENT *ev)
+static DWORD handle_CREATE_THREAD_DEBUG_EVENT(DEBUG_EVENT *ev)
 {
-	CREATE_PROCESS_DEBUG_INFO *di = &ev->u.CreateProcessInfo;
-	CloseHandle(di->hThread);
+	CREATE_THREAD_DEBUG_INFO *di = &ev->u.CreateThread;
 
-	return 0;
+	if (!CloseHandle(di->hThread))
+		warnw("%s: CloseHandle(%p)", __func__, di->hThread);
+
+	return DBG_CONTINUE;
 }
 
-static int handle_EXIT_PROCESS_DEBUG_EVENT(DEBUG_EVENT *ev)
+static DWORD handle_EXIT_PROCESS_DEBUG_EVENT(DEBUG_EVENT *ev)
 {
 	if (follow_fork)
 		trace_rmproc(ev);
 
 	if (--process_count == 0)
-		return 1;
+		return 0;
 
-	return 0;
+	return DBG_CONTINUE;
 }
 
 static IMAGE_NT_HEADERS *get_nthdrs(HANDLE hProcess, void *lpBaseOfDll)
@@ -247,8 +258,7 @@ static IMAGE_NT_HEADERS *get_nthdrs(HANDLE hProcess, void *lpBaseOfDll)
 	return nthdrs;
 }
 
-static IMAGE_EXPORT_DIRECTORY get_export_dir(struct proc *p,
-					     void *lpBaseOfDll)
+static IMAGE_EXPORT_DIRECTORY get_export_dir(struct proc *p, void *lpBaseOfDll)
 {
 	HANDLE hProcess = p->hProcess;
 
@@ -497,7 +507,7 @@ static void do_inject(struct proc *p)
 	apc_exec(p, inject_data, inject_data_end - inject_data);
 }
 
-static int handle_UNLOAD_DLL_DEBUG_EVENT(DEBUG_EVENT *ev)
+static DWORD handle_UNLOAD_DLL_DEBUG_EVENT(DEBUG_EVENT *ev)
 {
 	UNLOAD_DLL_DEBUG_INFO *di = &ev->u.UnloadDll;
 
@@ -508,7 +518,7 @@ static int handle_UNLOAD_DLL_DEBUG_EVENT(DEBUG_EVENT *ev)
 	struct rb_node *node = rb_find(di->lpBaseOfDll, &p->dlls, proc_dll_cmp);
 	if (!node) {
 		warnx("%s: rb_find", __func__);
-		return 0;
+		return DBG_CONTINUE;
 	}
 
 	struct proc_dll *dll = rb_entry(node, struct proc_dll, node);
@@ -519,7 +529,7 @@ static int handle_UNLOAD_DLL_DEBUG_EVENT(DEBUG_EVENT *ev)
 
 	free(dll);
 
-	return 0;
+	return DBG_CONTINUE;
 }
 
 static void patch_entry(HANDLE hProcess, void *oldaddr, void *newaddr)
@@ -654,7 +664,7 @@ static void injectlib_on_load(struct proc *p, void *lpBaseOfDll)
 		errw(1, "VirtualFreeEx");
 }
 
-static int handle_LOAD_DLL_DEBUG_EVENT(DEBUG_EVENT *ev)
+static DWORD handle_LOAD_DLL_DEBUG_EVENT(DEBUG_EVENT *ev)
 {
 	LOAD_DLL_DEBUG_INFO *di = &ev->u.LoadDll;
 
@@ -698,14 +708,15 @@ static int handle_LOAD_DLL_DEBUG_EVENT(DEBUG_EVENT *ev)
 		rb_add(&dll->node, &p->dlls, proc_dll_less);
 	}
 
-	CloseHandle(di->hFile);
+	if (!CloseHandle(di->hFile))
+		warnw("%s: CloseHandle(%p)", __func__, di->hFile);
 
-	return 0;
+	return DBG_CONTINUE;
 }
 
 static void debug_loop(void)
 {
-	static int (*debug_handlers[])(DEBUG_EVENT *) = {
+	static DWORD (*debug_handlers[])(DEBUG_EVENT *) = {
 #define X(Name) [Name] = handle_##Name
 		X(LOAD_DLL_DEBUG_EVENT),
 		X(UNLOAD_DLL_DEBUG_EVENT),
@@ -717,18 +728,21 @@ static void debug_loop(void)
 
 	DEBUG_EVENT ev;
 	while (WaitForDebugEvent(&ev, INFINITE)) {
+		DWORD cont = DBG_EXCEPTION_NOT_HANDLED;
+
 		if (ev.dwDebugEventCode < ARRSZE(debug_handlers) &&
 		    debug_handlers[ev.dwDebugEventCode]) {
-			if (debug_handlers[ev.dwDebugEventCode](&ev))
-				return;
+			cont = debug_handlers[ev.dwDebugEventCode](&ev);
 		} else {
 			log_debugx("Unsupported debug event (%ld)",
 				   ev.dwDebugEventCode);
 		}
 
-		if (!ContinueDebugEvent(ev.dwProcessId, ev.dwThreadId,
-					DBG_EXCEPTION_NOT_HANDLED))
-			errw(1, "ContinueDebugEvent");
+		if (!cont)
+			return;
+
+		if (!ContinueDebugEvent(ev.dwProcessId, ev.dwThreadId, cont))
+			warnw("ContinueDebugEvent");
 	}
 	errw(1, "WaitForDebugEvent");
 }

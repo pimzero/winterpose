@@ -404,7 +404,7 @@ static void *find_function_ex(struct proc *p, void *lpBaseOfDll,
 		size_t mid = (*start) = (min + max) / 2;
 		if (export_dir_name(hProcess, lpBaseOfDll, &export_dir, mid,
 				    &namebuf, &namebuf_sz) < 0)
-			continue;
+			break;
 
 		int r = strcmp(namebuf, name);
 		if (r > 0) {

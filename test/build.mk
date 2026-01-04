@@ -1,32 +1,19 @@
 path := $(patsubst %/,%,$(dir $(lastword $(MAKEFILE_LIST))))
 
-TEST_DLL_OBJS=$(path)/inject.o
-TEST_DLL=$(path)/inject.dll
-TEST_DLL2_OBJS=$(path)/dll.o
-TEST_DLL2=$(path)/dll.dll
-TEST_BINS=$(path)/test.exe
+TEST_DLLS=$(path)/inject.dll $(path)/dll.dll
+TEST_BINS=$(path)/test_strcpy.exe $(path)/test_thread.exe $(path)/fork.exe
 
-TESTS=$(TEST_BINS:.exe=.test)
+test: $(BIN) $(TEST_BINS) $(TEST_DLLS)
+	BIN="$(BIN)" TEST_PATH="$(path)" python "$(path)/tests.py"
 
-test: $(TESTS)
+$(TEST_BINS:.exe=.o) $(TEST_DLLS:.dll=.o): CFLAGS += -fno-builtin
 
-$(path)/test.o: CFLAGS += -fno-builtin
-
-$(TEST_DLL): $(TEST_DLL_OBJS)
-
-$(TEST_DLL2): $(TEST_DLL2_OBJS)
-
-.SUFFIXES: .test
-
-%.test: %.exe $(BIN) $(TEST_DLL) $(TEST_DLL2)
-	./$(BIN) -l $(TEST_DLL) $<
-	./$(BIN) -f -l $(TEST_DLL) $<
-	./$(BIN) -r -l $(TEST_DLL) $<
-	./$(BIN) -f -r -l $(TEST_DLL) $<
+$(path)/inject.dll: $(path)/inject.o
+$(path)/dll.dll: $(path)/dll.o
 
 clean::
-	$(RM) -r $(TEST_BINS) $(TEST_DLL) $(TEST_DLL_OBJS) $(TEST_DLL2) $(TEST_DLL2_OBJS) $(wildcard $(path)/.*.cmd)
+	$(RM) -r $(TEST_BINS) $(TEST_BINS:.exe=.o) $(TEST_DLLS) $(TEST_DLLS:.dll=.o) $(wildcard $(path)/.*.cmd)
 
 .PHONY: test
 
-.PRECIOUS: $(TEST_BINS) $(TEST_BINS:.exe=.o)
+.PRECIOUS: $(TEST_BINS:.exe=.o)

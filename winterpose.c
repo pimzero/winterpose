@@ -179,7 +179,7 @@ static DWORD handle_CREATE_PROCESS_DEBUG_EVENT(DEBUG_EVENT *ev)
 			errw(1, "GetProcessId");
 
 		if (trace_newproc(dwProcessId, di->hProcess, di->hThread) < 0) {
-			warnx("Process %" PRIu32 " already registerd", dwProcessId);
+			warnx("Process %lu already registerd", dwProcessId);
 			if (!CloseHandle(di->hProcess))
 				warnw("%s: CloseHandle(hProcess: %p)", __func__,
 				      di->hProcess);
@@ -233,7 +233,7 @@ static IMAGE_NT_HEADERS *get_nthdrs(HANDLE hProcess, void *lpBaseOfDll)
 	size_t count;
 	IMAGE_DOS_HEADER dos;
 	if (!ReadProcessMemoryCheck(hProcess, lpBaseOfDll, &dos))
-		errw(1, "ReadProcessMemory(dos)", lpBaseOfDll);
+		errw(1, "ReadProcessMemory(dos)");
 
 	if (dos.e_magic != IMAGE_DOS_SIGNATURE)
 		errx(1, "dos.e_magic != IMAGE_DOS_SIGNATURE");
@@ -288,7 +288,7 @@ static int export_dir_name(HANDLE hProcess, void *lpBaseOfDll,
 				    &address_of_names[i],
 				    &name)) {
 		warnw("ReadProcessMemory(name) in %ls at "
-		      "address_of_names[%zu]",
+		      "address_of_names[%llu]",
 		      GetMappedFileNameWStatic(hProcess, lpBaseOfDll), i);
 		return -1;
 	}
@@ -297,7 +297,7 @@ static int export_dir_name(HANDLE hProcess, void *lpBaseOfDll,
 				     lpBaseOfDll + name,
 				     namebuf,
 				     namebuf_sz)) {
-		warnw("ReadProcessMemoryStringA in %ls at offset " PRIu32,
+		warnw("ReadProcessMemoryStringA in %ls at offset %lu",
 		      GetMappedFileNameWStatic(hProcess, lpBaseOfDll), name);
 		return -1;
 	}
@@ -325,7 +325,7 @@ static void *export_dir_function(HANDLE hProcess, void *lpBaseOfDll,
 				    &address_of_name_ordinals[i],
 				    &ordinal)) {
 		warnw("ReadProcessMemory(ordinal) in %ls at "
-		      "address_of_name_ordinals[%zu]",
+		      "address_of_name_ordinals[%llu]",
 		      GetMappedFileNameWStatic(hProcess, lpBaseOfDll), i);
 		return NULL;
 	}
@@ -335,7 +335,7 @@ static void *export_dir_function(HANDLE hProcess, void *lpBaseOfDll,
 				    &address_of_functions[ordinal],
 				    &function)) {
 		warnw("ReadProcessMemory(function) in %ls at "
-		      "address_of_functions[" PRIu16 "]",
+		      "address_of_functions[%" PRIu16 "]",
 		      GetMappedFileNameWStatic(hProcess, lpBaseOfDll), ordinal);
 		return NULL;
 	}
@@ -600,7 +600,7 @@ static void patch_dll_imports(struct proc *p, void *lpBaseOfDll)
 			if (!ReadProcessMemoryCheck(hProcess,
 						&ilt[j],
 						&entry))
-				errw(1, "ReadProcessMemory(ILT[%zu])", j);
+				errw(1, "ReadProcessMemory(ILT[%llu])", j);
 			if (!entry)
 				break;
 
@@ -782,7 +782,7 @@ static wchar_t **parse_args(wchar_t **argv)
 		} else if (!wcscmp(p, L"-r")) {
 			patch_entries = 0;
 		} else {
-			warnx("Unrecognized \"%s\" flag.", p);
+			warnx("Unrecognized \"%ls\" flag.", p);
 			help(argv[0]);
 			exit(1);
 		}
@@ -807,7 +807,7 @@ int wmain(int argc, wchar_t **argv)
 				 FILE_ATTRIBUTE_NORMAL,
 				 NULL /* hTemplateFile */);
 	if (hInjectlib == INVALID_HANDLE_VALUE)
-		errw(1, "CreateFileW(%s)", injectlib);
+		errw(1, "CreateFileW(%ls)", injectlib);
 
 	DWORD dwCreationFlags = DEBUG_PROCESS;
 	if (!follow_fork)
@@ -828,7 +828,7 @@ int wmain(int argc, wchar_t **argv)
 				 NULL		/* lpCurrentDirectory */,
 				 &startupInfo,
 				 &pi))
-		errw(1, "CreateProcessAArray(%s)", argv[optind]);
+		errw(1, "CreateProcessAArray(%ls)", argv[optind]);
 
 	debug_loop();
 

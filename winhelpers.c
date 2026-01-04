@@ -129,7 +129,7 @@ void WriteProcessMemoryForce(HANDLE hProcess, LPVOID lpBaseAddr,
 		errw(1, "%s: WriteProcessMemory", __func__);
 
 	if (written != nSize)
-		errx(1, "%s: WriteProcessMemory: %zu bytes written (%zu expected)",
+		errx(1, "%s: WriteProcessMemory: %llu bytes written (%llu expected)",
 		     __func__, written, nSize);
 
 	if (!VirtualProtectEx(hProcess, lpBaseAddr, nSize, prot, &prot))

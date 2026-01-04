@@ -3,12 +3,12 @@
 
 #include <stddef.h>
 
-void errx(int r, const char *fmt, ...) __attribute__ ((noreturn));
-void errw(int r, const char *fmt, ...) __attribute__ ((noreturn));
-void err(int r, const char *fmt, ...) __attribute__ ((noreturn));
+void errx(int r, const char *fmt, ...) __attribute__ ((noreturn, format(printf, 2, 3)));
+void errw(int r, const char *fmt, ...) __attribute__ ((noreturn, format(printf, 2, 3)));
+void err(int r, const char *fmt, ...) __attribute__ ((noreturn, format(printf, 2, 3)));
 
-void warnx(const char *fmt, ...);
-void warnw(const char *fmt, ...);
+void warnx(const char *fmt, ...) __attribute__ ((format(printf, 1, 2)));
+void warnw(const char *fmt, ...) __attribute__ ((format(printf, 1, 2)));
 
 static inline void _skip_args(int unused, ...) { (void) unused; }
 

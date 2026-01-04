@@ -163,30 +163,28 @@ static DWORD handle_CREATE_PROCESS_DEBUG_EVENT(DEBUG_EVENT *ev)
 
 	process_count++;
 
-	if (follow_fork) {
-		if (di->hProcess == NULL) {
-			warnx("CREATE_PROCESS_DEBUG_EVENT: di->hProcess == NULL");
-			return DBG_CONTINUE;
-		}
+	if (di->hProcess == NULL) {
+		warnx("CREATE_PROCESS_DEBUG_EVENT: di->hProcess == NULL");
+		return DBG_CONTINUE;
+	}
 
-		if (di->hThread == NULL) {
-			warnx("CREATE_PROCESS_DEBUG_EVENT: di->hThread == NULL");
-			return DBG_CONTINUE;
-		}
+	if (di->hThread == NULL) {
+		warnx("CREATE_PROCESS_DEBUG_EVENT: di->hThread == NULL");
+		return DBG_CONTINUE;
+	}
 
-		DWORD dwProcessId = GetProcessId(di->hProcess);
-		if (!dwProcessId)
-			errw(1, "GetProcessId");
+	DWORD dwProcessId = GetProcessId(di->hProcess);
+	if (!dwProcessId)
+		errw(1, "GetProcessId");
 
-		if (trace_newproc(dwProcessId, di->hProcess, di->hThread) < 0) {
-			warnx("Process %lu already registerd", dwProcessId);
-			if (!CloseHandle(di->hProcess))
-				warnw("%s: CloseHandle(hProcess: %p)", __func__,
-				      di->hProcess);
-			if (!CloseHandle(di->hThread))
-				warnw("%s: CloseHandle(hThread: %p)", __func__,
-				      di->hThread);
-		}
+	if (trace_newproc(dwProcessId, di->hProcess, di->hThread) < 0) {
+		warnx("Process %lu already registerd", dwProcessId);
+		if (!CloseHandle(di->hProcess))
+			warnw("%s: CloseHandle(hProcess: %p)", __func__,
+			      di->hProcess);
+		if (!CloseHandle(di->hThread))
+			warnw("%s: CloseHandle(hThread: %p)", __func__,
+			      di->hThread);
 	}
 
 	if (!patch_entries) {
@@ -219,8 +217,7 @@ static DWORD handle_CREATE_THREAD_DEBUG_EVENT(DEBUG_EVENT *ev)
 
 static DWORD handle_EXIT_PROCESS_DEBUG_EVENT(DEBUG_EVENT *ev)
 {
-	if (follow_fork)
-		trace_rmproc(ev);
+	trace_rmproc(ev);
 
 	if (--process_count == 0)
 		return 0;

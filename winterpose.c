@@ -821,5 +821,9 @@ int wmain(int argc, wchar_t **argv)
 
 	debug_loop();
 
-	return 0;
+	DWORD dwExitCode;
+	if (!GetExitCodeProcess(pi.hProcess, &dwExitCode))
+		errw(1, "GetExitCodeProcess");
+
+	return dwExitCode;
 }

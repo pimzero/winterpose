@@ -10,8 +10,6 @@
 #include "utils.h"
 #include "winhelpers.h"
 
-#define ARRSZE(X) (sizeof(X) / sizeof(*(X)))
-
 static const wchar_t* injectlib;
 static int follow_fork = 0;
 static int patch_entries = 1;

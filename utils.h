@@ -24,5 +24,6 @@ extern int log_debug_enable;
 #define xrealloc(Ptr, Size) (realloc(Ptr, Size) ?: (err(1, "%s: realloc", __func__), NULL))
 #define xstrdup(Str) (strdup(Str) ?: (err(1, "%s: strdup", __func__), NULL))
 
+#define ARRSZE(X) (sizeof(X) / sizeof(*(X)))
 
 #endif

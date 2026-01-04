@@ -340,30 +340,27 @@ static void *export_dir_function(HANDLE hProcess, void *lpBaseOfDll,
 	return lpBaseOfDll + function;
 }
 
-typedef int (*iterate_functions_cb)(struct proc *p, const char *name,
-				    void *address, void *data);
+typedef int (*iterate_functions_cb)(const char *name, void *addr, void *data);
 
 static void iterate_functions(struct proc *p, void *lpBaseOfDll,
 			      iterate_functions_cb cb, void *data)
 {
-	HANDLE hProcess = p->hProcess;
-
 	IMAGE_EXPORT_DIRECTORY export_dir = get_export_dir(p, lpBaseOfDll);
 
 	size_t namebuf_sz = 0;
 	char *namebuf = NULL;
 
 	for (size_t i = 0; i < export_dir.NumberOfNames; i++) {
-		if (export_dir_name(hProcess, lpBaseOfDll, &export_dir, i,
+		if (export_dir_name(p->hProcess, lpBaseOfDll, &export_dir, i,
 				    &namebuf, &namebuf_sz) < 0)
 			continue;
 
-		void *function = export_dir_function(hProcess, lpBaseOfDll,
+		void *function = export_dir_function(p->hProcess, lpBaseOfDll,
 						     &export_dir, i);
 		if (!function)
 			continue;
 
-		if (cb(p, namebuf, function, data))
+		if (cb(namebuf, function, data))
 			break;
 	}
 
@@ -426,11 +423,8 @@ static void *find_function(struct proc *p, void *lpBaseOfDll,
 	return find_function_ex(p, lpBaseOfDll, name, &start);
 }
 
-static int register_functions_cb(struct proc *p, const char *name,
-				 void *address, void *data)
+static int register_functions_cb(const char *name, void *address, void *data)
 {
-	(void) p;
-
 	struct hook_function **phook = data;
 
 	(*phook)->name = xstrdup(name);

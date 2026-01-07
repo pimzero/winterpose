@@ -1,9 +1,11 @@
 CFLAGS=-std=c99 -Wall -Wextra
-CC=x86_64-w64-mingw32-cc
+CC=$(if $(filter -m32,$(CFLAGS)),i686-w64-mingw32-cc,x86_64-w64-mingw32-cc)
 LDFLAGS=-municode
 
 BIN=winterpose.exe
-OBJS=winterpose.o stubs.o utils.o rbtree.o winhelpers.o
+OBJS=winterpose.o utils.o rbtree.o winhelpers.o
+
+include arch.mk.s
 
 MAN=$(BIN:.exe=.1)
 DEPS=$(OBJS:.o=.d)

@@ -1,9 +1,11 @@
 #include <string.h>
 
+char buf[512];
+char buf2[] = "fail";
+
 int wmain()
 {
-	char buf[512];
-	strcpy(buf, "fail");
+	strcpy(buf, buf2);
 
 	return strcmp(buf, "success");
 }

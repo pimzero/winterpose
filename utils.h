@@ -28,4 +28,17 @@ void *memchr_inv(const void *s, int c, size_t n);
 
 #define ARRSZE(X) (sizeof(X) / sizeof(*(X)))
 
+#ifdef __x86_64__
+#define _PRIu_ptrdiff_t "llx"
+#define _PRIu_size_t "llu"
+#define _PRIu_SIZE_T "llu"
+#else
+#define _PRIu_ptrdiff_t "x"
+#define _PRIu_size_t "u"
+#define _PRIu_SIZE_T "lu"
+#endif
+
+#define PRIu(Type) _PRIu_##Type
+#define PRIx(Type) _PRIx_##Type
+
 #endif

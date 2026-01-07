@@ -224,7 +224,7 @@ static DWORD handle_EXIT_PROCESS_DEBUG_EVENT(DEBUG_EVENT *ev)
 
 static IMAGE_NT_HEADERS *get_nthdrs(HANDLE hProcess, void *lpBaseOfDll)
 {
-	size_t count;
+	SIZE_T count;
 	IMAGE_DOS_HEADER dos;
 	if (!ReadProcessMemoryCheck(hProcess, lpBaseOfDll, &dos))
 		errw(1, "ReadProcessMemory(dos)");
@@ -238,7 +238,7 @@ static IMAGE_NT_HEADERS *get_nthdrs(HANDLE hProcess, void *lpBaseOfDll)
 
 	IMAGE_NT_HEADERS *nthdrs;
 
-	size_t to_read = sizeof(*nthdrs) + nthdr.FileHeader.NumberOfSections * sizeof(IMAGE_SECTION_HEADER);
+	SIZE_T to_read = sizeof(*nthdrs) + nthdr.FileHeader.NumberOfSections * sizeof(IMAGE_SECTION_HEADER);
 
 	nthdrs = xmalloc(to_read);
 
@@ -273,7 +273,7 @@ static IMAGE_EXPORT_DIRECTORY get_export_dir(struct proc *p, void *lpBaseOfDll)
 
 static int export_dir_name(HANDLE hProcess, void *lpBaseOfDll,
 			   const IMAGE_EXPORT_DIRECTORY *export_dir,
-			   size_t i, char **namebuf, size_t *namebuf_sz)
+			   size_t i, char **namebuf, SIZE_T *namebuf_sz)
 {
 	DWORD *address_of_names = lpBaseOfDll + export_dir->AddressOfNames;
 
@@ -282,7 +282,7 @@ static int export_dir_name(HANDLE hProcess, void *lpBaseOfDll,
 				    &address_of_names[i],
 				    &name)) {
 		warnw("ReadProcessMemory(name) in %ls at "
-		      "address_of_names[%llu]",
+		      "address_of_names[%" PRIu(size_t) "]",
 		      GetMappedFileNameWStatic(hProcess, lpBaseOfDll), i);
 		return -1;
 	}
@@ -319,7 +319,7 @@ static void *export_dir_function(HANDLE hProcess, void *lpBaseOfDll,
 				    &address_of_name_ordinals[i],
 				    &ordinal)) {
 		warnw("ReadProcessMemory(ordinal) in %ls at "
-		      "address_of_name_ordinals[%llu]",
+		      "address_of_name_ordinals[%" PRIu(size_t) "]",
 		      GetMappedFileNameWStatic(hProcess, lpBaseOfDll), i);
 		return NULL;
 	}
@@ -344,7 +344,7 @@ static void iterate_functions(struct proc *p, void *lpBaseOfDll,
 {
 	IMAGE_EXPORT_DIRECTORY export_dir = get_export_dir(p, lpBaseOfDll);
 
-	size_t namebuf_sz = 0;
+	SIZE_T namebuf_sz = 0;
 	char *namebuf = NULL;
 
 	for (size_t i = 0; i < export_dir.NumberOfNames; i++) {
@@ -382,7 +382,7 @@ static void *find_function_ex(struct proc *p, void *lpBaseOfDll,
 	if (export_dir.NumberOfNames >= INT_MAX)
 		errx(1, "export_dir.NumberOfNames >= INT_MAX");
 
-	size_t namebuf_sz = 0;
+	SIZE_T namebuf_sz = 0;
 	char *namebuf = NULL;
 
 	/*
@@ -473,7 +473,14 @@ static void do_inject(struct proc *p)
 	extern void *pVirtualFree;
 
 	pLoadLibraryW = p->pLoadLibraryW;
+#if !defined(__i386__)
+	/*
+	 * On x86-32, arguments are on the stack. We also need to restore %esp
+	 * and %ebp on return. Those constraint makes it harder to tail-call
+	 * VirtualFree to free inject_data.
+	 */
 	pVirtualFree = p->pVirtualFree;
+#endif
 
 	p->injectlibstr_sz = (wcslen(injectlib) + 1) * sizeof(wchar_t);
 	p->injectlibstr = VirtualAllocEx(p->hProcess, NULL, p->injectlibstr_sz,
@@ -544,7 +551,7 @@ static void patch_dll_exports(struct proc *p, void *lpBaseOfDll)
 		if (!fn)
 			continue;
 
-		log_debugx(" - P(%p %p: offset: %#llx)",
+		log_debugx(" - P(%p %p: offset: %#" PRIu(ptrdiff_t) ")",
 			   fn, hook->new_address, fn - hook->new_address);
 
 		patch_entry(p->hProcess, fn, hook->new_address);
@@ -570,25 +577,25 @@ static void patch_dll_imports(struct proc *p, void *lpBaseOfDll)
 		errw(1, "%s: ReadProcessMemory", __func__);
 
 	char *namebuf = NULL;
-	size_t namebuf_sz = 0;
+	SIZE_T namebuf_sz = 0;
 
 	for (size_t i = 0; i < dir_ent_import.Size / sizeof(*descriptors); i++) {
 		if (!descriptors[i].Characteristics)
 			break;
 
-		uint64_t *ilt = lpBaseOfDll + descriptors[i].OriginalFirstThunk;
-		uint64_t *iat = lpBaseOfDll + descriptors[i].FirstThunk;
+		uintptr_t *ilt = lpBaseOfDll + descriptors[i].OriginalFirstThunk;
+		uintptr_t *iat = lpBaseOfDll + descriptors[i].FirstThunk;
 
-		uint64_t *end = lpBaseOfDll + dir_ent_import.VirtualAddress +
+		uintptr_t *end = lpBaseOfDll + dir_ent_import.VirtualAddress +
 				dir_ent_import.Size;
 
 		for (size_t j = 0; &ilt[j] < end; j++)
 		{
-			uint64_t entry;
+			uintptr_t entry;
 			if (!ReadProcessMemoryCheck(hProcess,
 						&ilt[j],
 						&entry))
-				errw(1, "ReadProcessMemory(ILT[%llu])", j);
+				errw(1, "ReadProcessMemory(ILT[%" PRIu(size_t) "])", j);
 			if (!entry)
 				break;
 

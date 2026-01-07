@@ -1,3 +1,4 @@
+#include <assert.h>
 #include <string.h>
 #include <stdio.h>
 
@@ -47,7 +48,7 @@ int CompareFileHandles(HANDLE a, HANDLE b)
 BOOL ReadProcessMemoryCheck_(HANDLE hProcess, LPCVOID lpBaseAddress,
 			     LPVOID lpBuffer, SIZE_T nSize)
 {
-	size_t count;
+	SIZE_T count;
 	BOOL ret = ReadProcessMemory(hProcess, lpBaseAddress, lpBuffer, nSize,
 				     &count);
 
@@ -66,18 +67,21 @@ BOOL ReadProcessMemoryCheck_(HANDLE hProcess, LPCVOID lpBaseAddress,
 char *ReadProcessMemoryStringA(HANDLE hProcess, LPVOID addr, LPSTR *pstr,
 			       SIZE_T *strsz)
 {
-	const size_t SZ_INCREMENTS = 8;
-	size_t count;
-	size_t sz = strsz ? *strsz : 0;
+	const SIZE_T SZ_INCREMENTS = 8;
+	SIZE_T count;
+	SIZE_T sz = strsz ? *strsz : 0;
 	char *buf = pstr ? *pstr : NULL;
-	size_t pos = 0;
+	SIZE_T pos = 0;
 
 	int has_nul = 0;
 	do {
-		size_t to_read = sz - pos;
+		assert(sz >= pos);
+
+		SIZE_T to_read = sz - pos;
 
 		if (to_read < SZ_INCREMENTS) {
 			to_read = SZ_INCREMENTS;
+			assert(pos + to_read < SIZE_MAX);
 			buf = xrealloc(buf, pos + to_read);
 
 			sz = pos + to_read;
@@ -124,12 +128,13 @@ void WriteProcessMemoryForce(HANDLE hProcess, LPVOID lpBaseAddr,
 	if (!VirtualProtectEx(hProcess, lpBaseAddr, nSize, prot, &prot))
 		errw(1, "%s: VirtualProtectEx (1)", __func__);
 
-	size_t written = 0;
+	SIZE_T written = 0;
 	if (!WriteProcessMemory(hProcess, lpBaseAddr, lpBuffer, nSize, &written))
 		errw(1, "%s: WriteProcessMemory", __func__);
 
 	if (written != nSize)
-		errx(1, "%s: WriteProcessMemory: %llu bytes written (%llu expected)",
+		errx(1, "%s: WriteProcessMemory: %" PRIu(SIZE_T) " bytes "
+		     "written (%" PRIu(SIZE_T) " expected)",
 		     __func__, written, nSize);
 
 	if (!VirtualProtectEx(hProcess, lpBaseAddr, nSize, prot, &prot))

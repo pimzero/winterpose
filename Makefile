@@ -38,7 +38,7 @@ clean::
 %.exe: %.o FORCE
 	$(call if_changed,$(LINK.c) $(^!FORCE) $(LDLIBS) -o $@)
 
-%.dll: FORCE
+%.dll: %.o FORCE
 	$(call if_changed,$(LINK.c) -shared $(^!FORCE) $(LDLIBS) -o $@)
 
 # Provide a "if_changed" function à la Kbuild.

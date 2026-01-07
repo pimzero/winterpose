@@ -37,6 +37,10 @@ clean::
 %.o: %.c FORCE
 	$(call if_changed,$(COMPILE.c) $(OUTPUT_OPTION) $<)
 
+# For testing: Same as above, so test/ can build 32b and 64b tests binaries
+%.32.o: %.c FORCE
+	$(call if_changed,$(COMPILE.c) $(OUTPUT_OPTION) $<)
+
 %.o: %.S FORCE
 	$(call if_changed,$(COMPILE.S) $(OUTPUT_OPTION) $<)
 

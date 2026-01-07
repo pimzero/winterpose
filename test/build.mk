@@ -3,6 +3,8 @@ path := $(patsubst %/,%,$(dir $(lastword $(MAKEFILE_LIST))))
 TEST_DLLS=$(path)/inject.dll $(path)/dll.dll
 TEST_BINS=$(path)/test_strcpy.exe $(path)/test_thread.exe $(path)/fork.exe
 
+include $(path)/arch.mk.s
+
 test: $(BIN) $(TEST_BINS) $(TEST_DLLS)
 	BIN="$(BIN)" TEST_PATH="$(path)" python "$(path)/tests.py"
 
@@ -13,4 +15,4 @@ clean::
 
 .PHONY: test
 
-.PRECIOUS: $(TEST_BINS:.exe=.o)
+.PRECIOUS: $(TEST_BINS:.exe=.o) $(TEST_DLLS:.dll=.o)

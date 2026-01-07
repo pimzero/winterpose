@@ -5,12 +5,26 @@
 #include <windows.h>
 #include <process.h>
 
+#ifndef DLLEXT
+#define DLLEXT ".dll"
+#endif
+
 static DWORD WINAPI my_thread(LPVOID lpParameter)
 {
 	(void) lpParameter;
-	HMODULE module = LoadLibraryA("dll.dll");
+
+	HMODULE module = LoadLibraryA("dll" DLLEXT);
+	if (!module) {
+		fprintf(stderr, "LoadLibraryA failed: %#lx.\n", GetLastError());
+		return 1;
+	}
+
 	const char *(*a_hooked_function)(void) =
 		(void *)GetProcAddress(module, "a_hooked_function");
+	if (!a_hooked_function) {
+		fprintf(stderr, "GetProcAddress failed: %lu.\n", GetLastError());
+		return 1;
+	}
 
 	return strcmp(a_hooked_function(), "injected");
 }
@@ -28,7 +42,6 @@ int wmain()
 	}
 
 	DWORD exit_code;
-
 	if (!GetExitCodeThread(hThread, &exit_code)) {
 		fprintf(stderr, "GetExitCodeThread failed: %lu.\n", GetLastError());
 		return 1;

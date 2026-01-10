@@ -1,34 +1,43 @@
 .code32
 .data
 
-.global _jmp_abs_data
-.global _jmp_abs_dst
-.global _jmp_abs_data_end
+/*
+ * When building for x86-32, symbols are expected to be prefixed by an
+ * underscore. This is not the case for x86-64.
+ */
+#if defined(__i386__)
+#define CDECL(X) _##X
+#else
+#define CDECL(X) X
+#endif
 
-_jmp_abs_data:
+.global CDECL(jmp_abs_data32)
+.global CDECL(jmp_abs_dst32)
+.global CDECL(jmp_abs_data_end32)
+
+CDECL(jmp_abs_data32):
 
 push $0x12345678
-_jmp_abs_dst = . - 4
+CDECL(jmp_abs_dst32) = . - 4
 ret
 
-_jmp_abs_data_end:
+CDECL(jmp_abs_data_end32):
 
 
-.global _inject_data
-.global _pinjectlibstr
-.global _pLoadLibraryW
-.global _inject_data_end
+.global CDECL(inject_data32)
+.global CDECL(pinjectlibstr32)
+.global CDECL(pLoadLibraryW32)
+.global CDECL(inject_data_end32)
 
-_inject_data:
-
+CDECL(inject_data32):
 push %ebp
 mov %esp, %ebp
 
 push $0x12345678
-_pinjectlibstr = . - 4
+CDECL(pinjectlibstr32) = . - 4
 
 mov $0x12345678, %eax
-_pLoadLibraryW = . - 4
+CDECL(pLoadLibraryW32) = . - 4
 
 call *%eax
 
@@ -48,4 +57,4 @@ leave
  */
 ret $4
 
-_inject_data_end:
+CDECL(inject_data_end32):

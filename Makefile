@@ -3,15 +3,15 @@ CC=$(if $(filter -m32,$(CFLAGS)),i686-w64-mingw32-cc,x86_64-w64-mingw32-cc)
 LDFLAGS=-municode
 
 BIN=winterpose.exe
-OBJS=winterpose.o utils.o rbtree.o winhelpers.o
-
-include arch.mk.s
+OBJS=winterpose.o utils.o rbtree.o winhelpers.o pe.o
 
 MAN=$(BIN:.exe=.1)
-DEPS=$(OBJS:.o=.d)
 
 all: $(BIN) $(MAN)
 
+include arch.mk.s
+
+$(BIN): private LDLIBS=-lshlwapi
 $(BIN): $(OBJS)
 
 $(OBJS): CPPFLAGS += -MMD
@@ -29,6 +29,7 @@ clean::
 
 .SUFFIXES: .1 .scd
 
+DEPS += $(OBJS:.o=.d)
 -include $(DEPS)
 
 ^!FORCE = $(filter-out FORCE,$^)

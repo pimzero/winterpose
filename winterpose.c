@@ -4,10 +4,12 @@
 #include <string.h>
 
 #include <windows.h>
+#include <shlwapi.h> /* PathRemoveFileSpecW, PathCombineW */
 
 #include "rbtree.h"
 #include "utils.h"
 #include "winhelpers.h"
+#include "pe.h"
 
 static const wchar_t* injectlib;
 static int follow_fork = 0;
@@ -63,6 +65,7 @@ struct proc {
 	 * libraries.
 	 */
 	struct hook_function *hooks;
+	size_t hooks_count;
 
 	/* injected is true once we inject the library load APC */
 	int injected;
@@ -75,6 +78,11 @@ struct proc {
 	size_t injectlibstr_sz;
 
 	struct rb_node node;
+
+#if defined(__x86_64__)
+	/* Differentiate between native and WoW64 target processes. */
+	USHORT ProcessMachine;
+#endif
 };
 
 /* Hashtable mapping from (ProcessId, ThreadId) to proc */
@@ -139,6 +147,24 @@ static void trace_rmproc(DEBUG_EVENT *ev)
 	free(p);
 }
 
+#if defined(__x86_64__)
+static USHORT get_ProcessMachine(HANDLE hProcess)
+{
+	USHORT process_machine, native_machine;
+	if (!IsWow64Process2(hProcess, &process_machine, &native_machine))
+		warnw("%s: IsWow64Process2", __func__);
+	else
+		return process_machine ?: native_machine;
+
+	PROCESS_MACHINE_INFORMATION pmi = {};
+	if (!GetProcessInformation(hProcess, ProcessMachineTypeInfo, &pmi,
+				   sizeof(pmi)))
+		errw(1, "%s: GetProcessInformation", __func__);
+
+	return pmi.ProcessMachine;
+}
+#endif
+
 static int trace_newproc(DWORD dwProcessId, HANDLE hProcess, HANDLE hThread)
 {
 	struct proc *p = xmalloc(sizeof(*p));
@@ -148,6 +174,10 @@ static int trace_newproc(DWORD dwProcessId, HANDLE hProcess, HANDLE hThread)
 	p->hProcess = hProcess;
 	p->hThread = hThread;
 	p->dwProcessId = dwProcessId;
+
+#if defined(__x86_64__)
+	p->ProcessMachine = get_ProcessMachine(hProcess);
+#endif
 
 	rb_add(&p->node, &procs, proc_less);
 
@@ -222,55 +252,6 @@ static DWORD handle_EXIT_PROCESS_DEBUG_EVENT(DEBUG_EVENT *ev)
 	return DBG_CONTINUE;
 }
 
-static IMAGE_NT_HEADERS *get_nthdrs(HANDLE hProcess, void *lpBaseOfDll)
-{
-	SIZE_T count;
-	IMAGE_DOS_HEADER dos;
-	if (!ReadProcessMemoryCheck(hProcess, lpBaseOfDll, &dos))
-		errw(1, "ReadProcessMemory(dos)");
-
-	if (dos.e_magic != IMAGE_DOS_SIGNATURE)
-		errx(1, "dos.e_magic != IMAGE_DOS_SIGNATURE");
-
-	IMAGE_NT_HEADERS nthdr;
-	if (!ReadProcessMemoryCheck(hProcess, lpBaseOfDll + dos.e_lfanew, &nthdr))
-		errw(1, "ReadProcessMemory(nthdr)");
-
-	IMAGE_NT_HEADERS *nthdrs;
-
-	SIZE_T to_read = sizeof(*nthdrs) + nthdr.FileHeader.NumberOfSections * sizeof(IMAGE_SECTION_HEADER);
-
-	nthdrs = xmalloc(to_read);
-
-	if (!ReadProcessMemory(hProcess, lpBaseOfDll + dos.e_lfanew,
-			       nthdrs, to_read, &count) || count != to_read)
-		errw(1, "ReadProcessMemory(nthdrs)");
-
-	if (nthdrs->Signature != IMAGE_NT_SIGNATURE)
-		errx(1, "nthdrs->Signature != IMAGE_NT_SIGNATURE");
-
-	return nthdrs;
-}
-
-static IMAGE_EXPORT_DIRECTORY get_export_dir(struct proc *p, void *lpBaseOfDll)
-{
-	HANDLE hProcess = p->hProcess;
-
-	IMAGE_NT_HEADERS *nthdrs = get_nthdrs(hProcess, lpBaseOfDll);
-	IMAGE_DATA_DIRECTORY *dir_ent_export =
-		&nthdrs->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
-
-	IMAGE_EXPORT_DIRECTORY export_dir;
-	if (!ReadProcessMemoryCheck(hProcess,
-				    lpBaseOfDll + dir_ent_export->VirtualAddress,
-				    &export_dir))
-		errw(1, "ReadProcessMemory(export_dir)");
-
-	free(nthdrs);
-
-	return export_dir;
-}
-
 static int export_dir_name(HANDLE hProcess, void *lpBaseOfDll,
 			   const IMAGE_EXPORT_DIRECTORY *export_dir,
 			   size_t i, char **namebuf, SIZE_T *namebuf_sz)
@@ -342,7 +323,9 @@ typedef int (*iterate_functions_cb)(const char *name, void *addr, void *data);
 static void iterate_functions(struct proc *p, void *lpBaseOfDll,
 			      iterate_functions_cb cb, void *data)
 {
-	IMAGE_EXPORT_DIRECTORY export_dir = get_export_dir(p, lpBaseOfDll);
+	struct nthdrs *nthdrs = new_nthdrs(p->hProcess, lpBaseOfDll);
+	IMAGE_EXPORT_DIRECTORY export_dir = get_export_dir(nthdrs);
+	free_nthdrs(nthdrs);
 
 	SIZE_T namebuf_sz = 0;
 	char *namebuf = NULL;
@@ -374,7 +357,9 @@ static void *find_function_ex(struct proc *p, void *lpBaseOfDll,
 	void *found = NULL;
 	HANDLE hProcess = p->hProcess;
 
-	IMAGE_EXPORT_DIRECTORY export_dir = get_export_dir(p, lpBaseOfDll);
+	struct nthdrs *nthdrs = new_nthdrs(p->hProcess, lpBaseOfDll);
+	IMAGE_EXPORT_DIRECTORY export_dir = get_export_dir(nthdrs);
+	free_nthdrs(nthdrs);
 
 	if (!export_dir.NumberOfNames || export_dir.NumberOfNames < *start)
 		return NULL;
@@ -435,9 +420,12 @@ static int register_functions_cb(const char *name, void *address, void *data)
 
 static void register_functions(struct proc *p, void *lpBaseOfDll)
 {
-	IMAGE_EXPORT_DIRECTORY export_dir = get_export_dir(p, lpBaseOfDll);
+	struct nthdrs *nthdrs = new_nthdrs(p->hProcess, lpBaseOfDll);
+	IMAGE_EXPORT_DIRECTORY export_dir = get_export_dir(nthdrs);
+	free_nthdrs(nthdrs);
 
 	p->hooks = xcalloc(export_dir.NumberOfNames + 1, sizeof(*p->hooks));
+	p->hooks_count = export_dir.NumberOfNames;
 
 	struct hook_function *ptr = p->hooks;
 
@@ -447,6 +435,81 @@ static void register_functions(struct proc *p, void *lpBaseOfDll)
 	 * is already sorted.
 	 */
 }
+
+#if defined(__x86_64__)
+/*
+ * We can't use QueueUserAPC from native x86-64 to WoW64 processes.
+ *
+ * Quoting from
+ * https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-queueuserapc:
+ *
+ * > if a 64-bit process queues an APC to a 32-bit process or vice versa,
+ * > addresses will be incorrect and the application will crash.
+ *
+ * The issue is explained in great details at
+ * https://repnz.github.io/posts/apc/wow64-user-apc/
+ *
+ * This issue could be solved by using NtQueueApcThread directly. However, it
+ * would mean we depend on an undocumented and unstable interface. Instead,
+ * let's create a WoW64 process whose only job is to call QueueUserAPC.
+ */
+static DWORD QueueUserAPC32(PAPCFUNC pfnAPC, HANDLE hThread, ULONG_PTR dwData)
+{
+	wchar_t dir[MAX_PATH];
+	if (!GetModuleFileNameW(NULL, dir, ARRSZE(dir)))
+		errw(1, "%s: GetModuleFileNameW", __func__);
+
+	if (!PathRemoveFileSpecW(dir))
+		errw(1, "%s: PathRemoveFileSpecW", __func__);
+
+	wchar_t path[MAX_PATH];
+	if (!PathCombineW(path, dir, L"QueueUserAPC32.exe"))
+		errw(1, "%s: PathCombineW", __func__);
+
+	/* Make hThread inheritable */
+	if (!DuplicateHandle(GetCurrentProcess(),
+			     hThread,
+			     GetCurrentProcess(),
+			     &hThread,
+			     THREAD_SET_CONTEXT,
+			     TRUE /* bInheritHandle */,
+			     0))
+		errw(1, "%s: DuplicateHandle", __func__);
+
+	typedef wchar_t ptrstr_t[sizeof(void*) * sizeof(wchar_t) + sizeof("0x")];
+	ptrstr_t pfnAPC_str = L"", hThread_str = L"", dwData_str = L"";
+
+	swprintf(pfnAPC_str, ARRSZE(pfnAPC_str), L"%p", pfnAPC);
+	swprintf(hThread_str, ARRSZE(hThread_str), L"%p", hThread);
+	swprintf(dwData_str, ARRSZE(dwData_str), L"%lx", dwData);
+
+	PROCESS_INFORMATION pi = {};
+	if (!CreateProcessWArray(path,
+				 (wchar_t *[]){path, pfnAPC_str, hThread_str, dwData_str, NULL},
+				 NULL		/* lpProcessAttributes */,
+				 NULL		/* lpThreadAttributes */,
+				 TRUE		/* bInheritHandles */,
+				 0,		/* dwCreationFlags */
+				 NULL		/* lpEnvironment */,
+				 NULL		/* lpCurrentDirectory */,
+				 &(STARTUPINFOW){ .cb = sizeof(STARTUPINFOW), },
+				 &pi))
+		errw(1, "%s: CreateProcessAArray(%ls)", __func__, path);
+
+	if (WaitForSingleObject(pi.hProcess, INFINITE) != WAIT_OBJECT_0)
+		warnw("%s: WaitForSingleObject", __func__);
+
+	if (!CloseHandle(pi.hThread))
+		warnw("%s: CloseHandle(pi.hThread: %p)", __func__, pi.hThread);
+
+	if (!CloseHandle(pi.hProcess))
+		warnw("%s: CloseHandle(pi.hProcess: %p)", __func__, pi.hProcess);
+
+	if (!CloseHandle(hThread))
+		warnw("%s: CloseHandle(hThread: %p)", __func__, hThread);
+	return 1;
+}
+#endif
 
 static void apc_exec(struct proc *p, const void *code, size_t size)
 {
@@ -460,27 +523,31 @@ static void apc_exec(struct proc *p, const void *code, size_t size)
 	if (!WriteProcessMemory(p->hProcess, apc_cb, code, size, NULL))
 		errw(1, "WriteProcessMemory");
 
+#if defined(__x86_64__)
+	if (p->ProcessMachine == IMAGE_FILE_MACHINE_I386) {
+		if (!QueueUserAPC32(apc_cb, p->hThread, 0))
+			errw(1, "QueueUserAPC32");
+		return;
+	}
+#endif
+
 	if (!QueueUserAPC(apc_cb, p->hThread, 0))
 		errw(1, "QueueUserAPC");
 }
 
-static void do_inject(struct proc *p)
+static void do_inject32(struct proc *p)
 {
-	extern void *pinjectlibstr;
-	extern const char inject_data[];
-	extern const char inject_data_end[];
-	extern void *pLoadLibraryW;
-	extern void *pVirtualFree;
+	extern uint32_t pinjectlibstr32;
+	extern const char inject_data32[];
+	extern const char inject_data_end32[];
+	extern uint32_t pLoadLibraryW32;
 
-	pLoadLibraryW = p->pLoadLibraryW;
-#if !defined(__i386__)
+	pLoadLibraryW32 = (uintptr_t)p->pLoadLibraryW;
 	/*
 	 * On x86-32, arguments are on the stack. We also need to restore %esp
 	 * and %ebp on return. Those constraint makes it harder to tail-call
-	 * VirtualFree to free inject_data.
+	 * VirtualFree to free inject_data, so we just leak it.
 	 */
-	pVirtualFree = p->pVirtualFree;
-#endif
 
 	p->injectlibstr_sz = (wcslen(injectlib) + 1) * sizeof(wchar_t);
 	p->injectlibstr = VirtualAllocEx(p->hProcess, NULL, p->injectlibstr_sz,
@@ -488,18 +555,68 @@ static void do_inject(struct proc *p)
 	if (!p->injectlibstr)
 		errw(1, "VirtualAllocEx");
 
-	pinjectlibstr = p->injectlibstr;
+	pinjectlibstr32 = (uintptr_t)p->injectlibstr;
 
-	log_debugx("pinjectlibstr alloc: %p", pinjectlibstr);
+	log_debugx("pinjectlibstr32 alloc: %p", p->injectlibstr);
 
 	if (!WriteProcessMemory(p->hProcess,
-				pinjectlibstr,
+				p->injectlibstr,
 				injectlib,
 				p->injectlibstr_sz,
 				NULL))
 		errw(1, "WriteProcessMemory");
 
-	apc_exec(p, inject_data, inject_data_end - inject_data);
+	apc_exec(p, inject_data32, inject_data_end32 - inject_data32);
+}
+
+#if defined(__x86_64__)
+static void do_inject64(struct proc *p)
+{
+	extern void *pinjectlibstr64;
+	extern const char inject_data64[];
+	extern const char inject_data_end64[];
+	extern void *pLoadLibraryW64;
+	extern void *pVirtualFree64;
+
+	pLoadLibraryW64 = p->pLoadLibraryW;
+	pVirtualFree64 = p->pVirtualFree;
+
+	p->injectlibstr_sz = (wcslen(injectlib) + 1) * sizeof(wchar_t);
+	p->injectlibstr = VirtualAllocEx(p->hProcess, NULL, p->injectlibstr_sz,
+					 MEM_COMMIT|MEM_RESERVE, PAGE_READWRITE);
+	if (!p->injectlibstr)
+		errw(1, "VirtualAllocEx");
+
+	pinjectlibstr64 = p->injectlibstr;
+
+	log_debugx("pinjectlibstr alloc: %p", pinjectlibstr64);
+
+	if (!WriteProcessMemory(p->hProcess,
+				pinjectlibstr64,
+				injectlib,
+				p->injectlibstr_sz,
+				NULL))
+		errw(1, "WriteProcessMemory");
+
+	apc_exec(p, inject_data64, inject_data_end64 - inject_data64);
+}
+#endif
+
+static void do_inject(struct proc *p)
+{
+#if defined(__x86_64__)
+	switch (p->ProcessMachine) {
+	case IMAGE_FILE_MACHINE_AMD64:
+		return do_inject64(p);
+	case IMAGE_FILE_MACHINE_I386:
+		return do_inject32(p);
+	default:
+		errx(1, "%s: Unsupported ProcessMachine %#x", __func__,
+		     p->ProcessMachine);
+	}
+#else
+	do_inject32(p);
+#endif
 }
 
 static DWORD handle_UNLOAD_DLL_DEBUG_EVENT(DEBUG_EVENT *ev)
@@ -527,20 +644,58 @@ static DWORD handle_UNLOAD_DLL_DEBUG_EVENT(DEBUG_EVENT *ev)
 	return DBG_CONTINUE;
 }
 
-static void patch_entry(HANDLE hProcess, void *oldaddr, void *newaddr)
+static void patch_entry32(HANDLE hProcess, void *oldaddr, void *newaddr)
 {
-	extern void *jmp_abs_dst;
-	extern const char jmp_abs_data[];
-	extern const char jmp_abs_data_end[];
+	extern uint32_t jmp_abs_dst32;
+	extern const char jmp_abs_data32[];
+	extern const char jmp_abs_data_end32[];
 
-	jmp_abs_dst = newaddr;
+	if ((uintptr_t)newaddr > (uintptr_t)UINT32_MAX)
+		errx(1, "%p is too big for 32bit pointer.", newaddr);
+
+	jmp_abs_dst32 = (uintptr_t)newaddr;
 
 	if (!WriteProcessMemory(hProcess,
 				oldaddr,
-				jmp_abs_data,
-				jmp_abs_data_end - jmp_abs_data,
+				jmp_abs_data32,
+				jmp_abs_data_end32 - jmp_abs_data32,
 				NULL))
 		errw(1, "WriteProcessMemory");
+}
+
+#if defined(__x86_64__)
+static void patch_entry64(HANDLE hProcess, void *oldaddr, void *newaddr)
+{
+	extern uint64_t jmp_abs_dst64;
+	extern const char jmp_abs_data64[];
+	extern const char jmp_abs_data_end64[];
+
+	jmp_abs_dst64 = (uint64_t)newaddr;
+
+	if (!WriteProcessMemory(hProcess,
+				oldaddr,
+				jmp_abs_data64,
+				jmp_abs_data_end64 - jmp_abs_data64,
+				NULL))
+		errw(1, "WriteProcessMemory");
+}
+#endif
+
+static void patch_entry(struct proc *p, void *oldaddr, void *newaddr)
+{
+#if defined(__x86_64__)
+	switch (p->ProcessMachine) {
+	case IMAGE_FILE_MACHINE_AMD64:
+		return patch_entry64(p->hProcess, oldaddr, newaddr);
+	case IMAGE_FILE_MACHINE_I386:
+		return patch_entry32(p->hProcess, oldaddr, newaddr);
+	default:
+		errx(1, "%s: Unsupported ProcessMachine %#x", __func__,
+		     p->ProcessMachine);
+	}
+#else
+	patch_entry32(p->hProcess, oldaddr, newaddr);
+#endif
 }
 
 static void patch_dll_exports(struct proc *p, void *lpBaseOfDll)
@@ -554,72 +709,60 @@ static void patch_dll_exports(struct proc *p, void *lpBaseOfDll)
 		log_debugx(" - P(%p %p: offset: %#" PRIu(ptrdiff_t) ")",
 			   fn, hook->new_address, fn - hook->new_address);
 
-		patch_entry(p->hProcess, fn, hook->new_address);
+		patch_entry(p, fn, hook->new_address);
 	}
+}
+
+static int hooks_bsearch_cb(const void *k, const void *v)
+{
+	const struct hook_function *hook_function = v;
+	return strcmp(k, hook_function->name);
+}
+
+struct patch_dll_imports_cb {
+	char *namebuf;
+	SIZE_T namebuf_sz;
+	struct proc *p;
+};
+
+static void patch_dll_imports_ilt_entry_cb(const struct nthdrs *nthdrs,
+					   const IMAGE_IMPORT_DESCRIPTOR *desc,
+					   SIZE_T index,
+					   uintptr_t value,
+					   void *data)
+{
+	struct patch_dll_imports_cb *d = data;
+
+	IMAGE_IMPORT_BY_NAME *import_by_name = nthdrs->lpBaseOfDll + value;
+	if (!ReadProcessMemoryStringA(nthdrs->hProcess, &import_by_name->Name,
+				      &d->namebuf, &d->namebuf_sz))
+		errw(1, "%s: ReadProcessMemoryStringA", __func__);
+
+	struct hook_function *hook =
+		bsearch(d->namebuf, d->p->hooks, d->p->hooks_count,
+			sizeof(*d->p->hooks), hooks_bsearch_cb);
+	if (hook)
+		set_iat_entry(nthdrs, desc, index, (uintptr_t)hook->new_address);
+}
+
+static void patch_dll_imports_descriptors_cb(const struct nthdrs *nthdrs,
+					     IMAGE_IMPORT_DESCRIPTOR *desc,
+					     void *data)
+{
+	for_each_import_lookup_table_entry(nthdrs, desc,
+					   patch_dll_imports_ilt_entry_cb,
+					   data);
 }
 
 static void patch_dll_imports(struct proc *p, void *lpBaseOfDll)
 {
-	HANDLE hProcess = p->hProcess;
+	struct nthdrs *nthdrs = new_nthdrs(p->hProcess, lpBaseOfDll);
+	struct patch_dll_imports_cb data = { .p = p, };
 
-	IMAGE_NT_HEADERS *nthdrs = get_nthdrs(hProcess, lpBaseOfDll);
-	IMAGE_DATA_DIRECTORY dir_ent_import =
-		nthdrs->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
-	free(nthdrs);
+	for_each_import_descriptor(nthdrs, patch_dll_imports_descriptors_cb, &data);
 
-	IMAGE_IMPORT_DESCRIPTOR *descriptors = xmalloc(dir_ent_import.Size);
-
-	if (!ReadProcessMemory(hProcess,
-			       lpBaseOfDll + dir_ent_import.VirtualAddress,
-			       descriptors,
-			       dir_ent_import.Size,
-			       NULL))
-		errw(1, "%s: ReadProcessMemory", __func__);
-
-	char *namebuf = NULL;
-	SIZE_T namebuf_sz = 0;
-
-	for (size_t i = 0; i < dir_ent_import.Size / sizeof(*descriptors); i++) {
-		if (!descriptors[i].Characteristics)
-			break;
-
-		uintptr_t *ilt = lpBaseOfDll + descriptors[i].OriginalFirstThunk;
-		uintptr_t *iat = lpBaseOfDll + descriptors[i].FirstThunk;
-
-		uintptr_t *end = lpBaseOfDll + dir_ent_import.VirtualAddress +
-				dir_ent_import.Size;
-
-		for (size_t j = 0; &ilt[j] < end; j++)
-		{
-			uintptr_t entry;
-			if (!ReadProcessMemoryCheck(hProcess,
-						&ilt[j],
-						&entry))
-				errw(1, "ReadProcessMemory(ILT[%" PRIu(size_t) "])", j);
-			if (!entry)
-				break;
-
-			IMAGE_IMPORT_BY_NAME *import_by_name = lpBaseOfDll + entry;
-
-			if (!ReadProcessMemoryStringA(hProcess,
-						      &import_by_name->Name,
-						      &namebuf, &namebuf_sz))
-				errw(1, "%s: ReadProcessMemoryStringA", __func__);
-
-			for (size_t k = 0; p->hooks[k].name; k++) {
-				if (strcmp(namebuf, p->hooks[k].name))
-					continue;
-
-				WriteProcessMemoryForce(p->hProcess,
-							&iat[j],
-							&p->hooks[k].new_address,
-							sizeof(iat[j]));
-			}
-		}
-	}
-
-	free(namebuf);
-	free(descriptors);
+	free(data.namebuf);
+	free_nthdrs(nthdrs);
 }
 
 static void patch_dll(struct proc *p, void *lpBaseOfDll)

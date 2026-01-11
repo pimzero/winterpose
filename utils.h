@@ -19,6 +19,8 @@ static inline void _skip_args(int unused, ...) { (void) unused; }
 
 extern int log_debug_enable;
 
+void *memchr_inv(const void *s, int c, size_t n);
+
 #define xmalloc(Size) (malloc(Size) ?: (err(1, "%s: malloc", __func__), NULL))
 #define xcalloc(N, Size) (calloc(N, Size) ?: (err(1, "%s: calloc", __func__), NULL))
 #define xrealloc(Ptr, Size) (realloc(Ptr, Size) ?: (err(1, "%s: realloc", __func__), NULL))

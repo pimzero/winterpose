@@ -113,3 +113,12 @@ void err(int r, const char *fmt, ...)
 	exit(r);
 }
 
+void *memchr_inv(const void *s, int c, size_t n)
+{
+	const char *arr = s;
+	char lookup = c;
+	for (size_t i = 0; i < n; i++)
+		if (arr[i] != lookup)
+			return (void *)&arr[i];
+	return NULL;
+}

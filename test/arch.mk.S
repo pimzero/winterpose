@@ -9,4 +9,6 @@ TEST_DLLS += $(TEST_DLLS32)
 $(TEST_BINS32) $(TEST_DLLS32): CFLAGS += -m32
 $(TEST_BINS32) $(TEST_DLLS32): CPPFLAGS += -DDLLEXT='".32.dll"'
 
+test: export TESTOPTS += test32
+
 #endif

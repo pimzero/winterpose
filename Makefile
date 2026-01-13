@@ -48,10 +48,10 @@ clean::
 	$(call if_changed,$(PREPROCESS.S) -P -traditional-cpp $(CFLAGS) $< >$@)
 
 %.exe: %.o FORCE
-	$(call if_changed,$(LINK.c) $(^!FORCE) $(LDLIBS) -o $@)
+	$(call if_changed,$(LINK.o) $(filter %.o,$(^!FORCE)) $(LDLIBS) -o $@)
 
 %.dll: %.o FORCE
-	$(call if_changed,$(LINK.c) -shared $(^!FORCE) $(LDLIBS) -o $@)
+	$(call if_changed,$(LINK.o) -shared $(filter %.o,$(^!FORCE)) $(LDLIBS) -o $@)
 
 # Provide a "if_changed" function à la Kbuild.
 empty :=

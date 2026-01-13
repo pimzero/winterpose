@@ -35,6 +35,12 @@ clean::
 %.o: %.c FORCE
 	$(call if_changed,$(COMPILE.c) $(OUTPUT_OPTION) $<)
 
+%.o: %.S FORCE
+	$(call if_changed,$(COMPILE.S) $(OUTPUT_OPTION) $<)
+
+%.s: %.S FORCE
+	$(call if_changed,$(PREPROCESS.S) -P -traditional-cpp $(CFLAGS) $< >$@)
+
 %.exe: %.o FORCE
 	$(call if_changed,$(LINK.c) $(^!FORCE) $(LDLIBS) -o $@)
 

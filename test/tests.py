@@ -186,5 +186,56 @@ class TestWinterpose(unittest.TestCase):
 
         winterpose('inject.32.dll', 'fork.32.exe', [TEST_PATH / 'test_thread.32.exe'], reverse=True, follow=True)
 
+    def test_fork_strcpy_follow_64to32(self):
+        if not 'test32' in os.environ.get('TESTOPTS', ''):
+            self.skipTest('\"test32" not enabled in TESTOPTS')
+
+        winterpose('inject.32.dll', 'fork.exe', [TEST_PATH / 'test_strcpy.32.exe'], follow=True)
+
+    def test_fork_strcpy_reverse_follow_64to32(self):
+        if not 'test32' in os.environ.get('TESTOPTS', ''):
+            self.skipTest('\"test32" not enabled in TESTOPTS')
+
+        winterpose('inject.32.dll', 'fork.exe', [TEST_PATH / 'test_strcpy.32.exe'], reverse=True, follow=True)
+
+    def test_fork_thread_follow32_64to32(self):
+        if not 'test32' in os.environ.get('TESTOPTS', ''):
+            self.skipTest('\"test32" not enabled in TESTOPTS')
+
+        winterpose('inject.32.dll', 'fork.exe', [TEST_PATH / 'test_thread.32.exe'], follow=True)
+
+    @unittest.expectedFailure
+    def test_fork_thread_reverse_follow_64to32(self):
+        if not 'test32' in os.environ.get('TESTOPTS', ''):
+            self.skipTest('\"test32" not enabled in TESTOPTS')
+
+        winterpose('inject.32.dll', 'fork.exe', [TEST_PATH / 'test_thread.32.exe'], reverse=True, follow=True)
+
+    def test_fork_strcpy_follow_32to64(self):
+        if not 'test32' in os.environ.get('TESTOPTS', ''):
+            self.skipTest('\"test32" not enabled in TESTOPTS')
+
+        winterpose('inject.dll', 'fork.32.exe', [TEST_PATH / 'test_strcpy.exe'], follow=True)
+
+    def test_fork_strcpy_reverse_follow_32to64(self):
+        if not 'test32' in os.environ.get('TESTOPTS', ''):
+            self.skipTest('\"test32" not enabled in TESTOPTS')
+
+        winterpose('inject.dll', 'fork.32.exe', [TEST_PATH / 'test_strcpy.exe'], reverse=True, follow=True)
+
+    def test_fork_thread_follow32_32to64(self):
+        if not 'test32' in os.environ.get('TESTOPTS', ''):
+            self.skipTest('\"test32" not enabled in TESTOPTS')
+
+        winterpose('inject.dll', 'fork.32.exe', [TEST_PATH / 'test_thread.exe'], follow=True)
+
+    @unittest.expectedFailure
+    def test_fork_thread_reverse_follow_32to64(self):
+        if not 'test32' in os.environ.get('TESTOPTS', ''):
+            self.skipTest('\"test32" not enabled in TESTOPTS')
+
+        winterpose('inject.dll', 'fork.32.exe', [TEST_PATH / 'test_thread.exe'], reverse=True, follow=True)
+
+
 if __name__ == '__main__':
     unittest.main()

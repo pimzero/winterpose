@@ -25,7 +25,7 @@ def winterpose(lib: str,
         cmd += ['-f']
     cmd += ['--', TEST_PATH / command, *args]
 
-    subprocess.check_call(cmd)
+    subprocess.check_call(list(map(str, cmd)))
 
 class TestWinterpose(unittest.TestCase):
     def test_strcpy(self):

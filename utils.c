@@ -9,16 +9,13 @@
 
 int log_debug_enable = 0;
 
-static char program_invocation_name[512];
-
-__attribute__((constructor))
-static void program_invocation_name_ctor(void) {
-	GetModuleFileNameA(NULL, program_invocation_name, sizeof(program_invocation_name));
-}
-
 static void vwarn_print(const char *fmt, va_list args)
 {
-	fprintf(stderr, "%s: ", program_invocation_name);
+	wchar_t *wpgmptr;
+	if (_get_wpgmptr(&wpgmptr))
+		wpgmptr = L"<error>";
+
+	fprintf(stderr, "%ls: ", wpgmptr);
 	vfprintf(stderr, fmt, args);
 }
 
@@ -45,6 +42,8 @@ static void vwarnw(const char *fmt, va_list args)
 			0,
 			NULL)) {
 		fprintf(stderr, ": %s", msgBuf);
+
+		LocalFree(msgBuf);
 	} else {
 		fprintf(stderr, ": GetLastError() = %ld\n", dw);
 	}

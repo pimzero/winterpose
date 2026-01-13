@@ -2,7 +2,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
 
 #include <windows.h>
 
@@ -802,11 +801,7 @@ int wmain(int argc, wchar_t **argv)
 	if (!follow_fork)
 		dwCreationFlags |= DEBUG_ONLY_THIS_PROCESS;
 
-	STARTUPINFOW startupInfo = {
-		.cb = sizeof(startupInfo),
-	};
 	PROCESS_INFORMATION pi = {};
-
 	if (!CreateProcessWArray(cmdline[0]	/* lpApplicationName */,
 				 cmdline,
 				 NULL		/* lpProcessAttributes */,
@@ -815,9 +810,9 @@ int wmain(int argc, wchar_t **argv)
 				 dwCreationFlags,
 				 NULL		/* lpEnvironment */,
 				 NULL		/* lpCurrentDirectory */,
-				 &startupInfo,
+				 &(STARTUPINFOW){ .cb = sizeof(STARTUPINFOW), },
 				 &pi))
-		errw(1, "CreateProcessAArray(%ls)", argv[optind]);
+		errw(1, "CreateProcessAArray(%ls)", cmdline[0]);
 
 	debug_loop();
 

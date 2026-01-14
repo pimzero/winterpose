@@ -236,6 +236,24 @@ class TestWinterpose(unittest.TestCase):
 
         winterpose('inject.dll', 'fork.32.exe', [TEST_PATH / 'test_thread.exe'], reverse=True, follow=True)
 
+    def test_fuzz(self):
+        winterpose('fuzz_inject.dll', 'fuzz_test.exe')
+
+    def test_fuzz_reverse(self):
+        winterpose('fuzz_inject.dll', 'fuzz_test.exe', reverse=True)
+
+    def test_fuzz32(self):
+        if not 'test32' in os.environ.get('TESTOPTS', ''):
+            self.skipTest('\"test32" not enabled in TESTOPTS')
+
+        winterpose('fuzz_inject.32.dll', 'fuzz_test.32.exe')
+
+    def test_fuzz_reverse32(self):
+        if not 'test32' in os.environ.get('TESTOPTS', ''):
+            self.skipTest('\"test32" not enabled in TESTOPTS')
+
+        winterpose('fuzz_inject.32.dll', 'fuzz_test.32.exe', reverse=True)
+
 
 if __name__ == '__main__':
     unittest.main()

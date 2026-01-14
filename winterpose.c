@@ -348,24 +348,39 @@ static void iterate_functions(struct proc *p, void *lpBaseOfDll,
 }
 
 /*
- * find_function_ex looks for a function by name starting at start, allowing
- * faster lookups when searching multiple names, if they are sorted.
+ * find_function_ex looks for a function by name in the range [start, end],
+ * allowing faster lookups when searching multiple names, if they are sorted.
+ *
+ * It returns a struct find_function_ex_res where:
+ *  - fn: The address of the function, if found, or NULL.
+ *  - next: the index of fn, or the latest index used for comparison.
+ *  - cmp: the result of strcmp between name and the function at index next.
  */
-static void *find_function_ex(struct proc *p, void *lpBaseOfDll,
-			      const char *name, size_t *start)
+struct find_function_ex_res {
+	void *fn;
+	int cmp;
+	size_t next;
+};
+
+static struct find_function_ex_res find_function_ex(HANDLE hProcess,
+						    void *lpBaseOfDll,
+						    const char *name,
+						    IMAGE_EXPORT_DIRECTORY *export_dir,
+						    int min, int max)
 {
-	void *found = NULL;
-	HANDLE hProcess = p->hProcess;
+	struct find_function_ex_res res = {};
 
-	struct nthdrs *nthdrs = new_nthdrs(p->hProcess, lpBaseOfDll);
-	IMAGE_EXPORT_DIRECTORY export_dir = get_export_dir(nthdrs);
-	free_nthdrs(nthdrs);
+	if (!export_dir->NumberOfNames)
+		return res;
 
-	if (!export_dir.NumberOfNames || export_dir.NumberOfNames < *start)
-		return NULL;
+	if (export_dir->NumberOfNames >= INT_MAX)
+		errx(1, "export_dir->NumberOfNames >= INT_MAX");
 
-	if (export_dir.NumberOfNames >= INT_MAX)
-		errx(1, "export_dir.NumberOfNames >= INT_MAX");
+	if ((int)export_dir->NumberOfNames < min)
+		errx(1, "export_dir->NumberOfNames < min or 0");
+
+	if (max > (int)export_dir->NumberOfNames - 1)
+		max = export_dir->NumberOfNames - 1;
 
 	SIZE_T namebuf_sz = 0;
 	char *namebuf = NULL;
@@ -374,35 +389,37 @@ static void *find_function_ex(struct proc *p, void *lpBaseOfDll,
 	 * Symbols can be found with bisect, as done in wine:
 	 * https://gitlab.winehq.org/wine/wine/-/blob/fe1175af410d/dlls/ntdll/loader.c#L1062
 	 */
-	int min = *start, max = export_dir.NumberOfNames - 1;
-
 	while (min <= max) {
-		size_t mid = (*start) = (min + max) / 2;
-		if (export_dir_name(hProcess, lpBaseOfDll, &export_dir, mid,
+		size_t mid = res.next = (min + max) / 2;
+		if (export_dir_name(hProcess, lpBaseOfDll, export_dir, mid,
 				    &namebuf, &namebuf_sz) < 0)
 			break;
 
-		int r = strcmp(namebuf, name);
-		if (r > 0) {
+		res.cmp = strcmp(namebuf, name);
+		if (res.cmp > 0) {
 			max = mid - 1;
-		} else if (r < 0) {
+		} else if (res.cmp < 0) {
 			min = mid + 1;
 		} else {
-			found = export_dir_function(hProcess, lpBaseOfDll,
-						    &export_dir, mid);
+			res.fn = export_dir_function(hProcess, lpBaseOfDll,
+						     export_dir, mid);
 			break;
 		}
 	}
 	free(namebuf);
-	return found;
+	return res;
 }
 
 static void *find_function(struct proc *p, void *lpBaseOfDll,
 			      const char *name)
 {
 	size_t start = 0;
+	struct nthdrs *nthdrs = new_nthdrs(p->hProcess, lpBaseOfDll);
+	IMAGE_EXPORT_DIRECTORY export_dir = get_export_dir(nthdrs);
+	free_nthdrs(nthdrs);
 
-	return find_function_ex(p, lpBaseOfDll, name, &start);
+	return find_function_ex(p->hProcess, lpBaseOfDll, name, &export_dir,
+				start, INT_MAX).fn;
 }
 
 static int register_functions_cb(const char *name, void *address, void *data)
@@ -683,6 +700,8 @@ static void patch_entry64(HANDLE hProcess, void *oldaddr, void *newaddr)
 
 static void patch_entry(struct proc *p, void *oldaddr, void *newaddr)
 {
+	log_debugx("%s(%p, %p)", __func__, oldaddr, newaddr);
+
 #if defined(__x86_64__)
 	switch (p->ProcessMachine) {
 	case IMAGE_FILE_MACHINE_AMD64:
@@ -700,17 +719,59 @@ static void patch_entry(struct proc *p, void *oldaddr, void *newaddr)
 
 static void patch_dll_exports(struct proc *p, void *lpBaseOfDll)
 {
-	size_t start = 0;
-	for (struct hook_function *hook = p->hooks; hook->name; hook++) {
-		void *fn = find_function_ex(p, lpBaseOfDll, hook->name, &start);
-		if (!fn)
+	struct nthdrs *nthdrs = new_nthdrs(p->hProcess, lpBaseOfDll);
+	IMAGE_EXPORT_DIRECTORY export_dir = get_export_dir(nthdrs);
+	free_nthdrs(nthdrs);
+
+	/*
+	 * p->hooks and the names in AddressOfNames are both sorted. In order to
+	 * reduce the number of steps, we consider p->hooks as a binary tree,
+	 * and do a pre-order traversal. For each node, we find the index in
+	 * AddressOfNames where this node would be found, and use it to split
+	 * AddressOfNames between the 2 children.
+	 */
+
+	struct stack_entry {
+		int start, end; /* array bounds in p->hooks */
+		int l, r; /* array bounds in AddressOfNames */
+	};
+
+	/*
+	 * The maximum number of stack entries is 1 + 2 * log2(p->hooks_count).
+	 * log2(p->hooks_count) <= log2(SIZE_MAX)
+	 * log2(SIZE_MAX) = CHAR_BIT * sizeof(size_t) = 64
+	 */
+	struct stack_entry stack[1 + CHAR_BIT * sizeof(size_t) * 2];
+	int sp = 0;
+#define PUSH(Start, End, L, R) \
+	stack[sp++] = (struct stack_entry) { \
+		.start = (Start), .end = (End), .l = (L), .r = (R) \
+	}
+
+	PUSH(0, p->hooks_count, 0, export_dir.NumberOfNames - 1);
+
+	do {
+		struct stack_entry cur = stack[--sp];
+		int mid = (cur.start + cur.end) / 2;
+		struct hook_function *hook = &p->hooks[mid];
+
+		if (cur.start >= cur.end)
 			continue;
 
-		log_debugx(" - P(%p %p: offset: %#" PRIu(ptrdiff_t) ")",
-			   fn, hook->new_address, fn - hook->new_address);
+		if (cur.l > cur.r)
+			continue;
 
-		patch_entry(p, fn, hook->new_address);
-	}
+		struct find_function_ex_res find =
+			find_function_ex(p->hProcess, lpBaseOfDll, hook->name,
+					 &export_dir, cur.l, cur.r);
+		if (find.fn)
+			patch_entry(p, find.fn, hook->new_address);
+
+		PUSH(cur.start, mid, cur.l, find.next - (find.cmp >= 0));
+		PUSH(mid + 1,  cur.end, find.next + (find.cmp <= 0),  cur.r);
+	} while (sp);
+
+#undef PUSH
 }
 
 static int hooks_bsearch_cb(const void *k, const void *v)

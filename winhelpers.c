@@ -8,6 +8,60 @@
 #include "utils.h"
 #include "winhelpers.h"
 
+static int compare_files_contents(HANDLE a, HANDLE b)
+{
+	HANDLE map_a = CreateFileMappingA(a,
+					  NULL /* lpSecurityAttributes */,
+					  PAGE_READONLY,
+					  0 /* dwMaximumSizeHigh */,
+					  0 /* dwMaximumSizeLow */,
+					  NULL /* lpName */);
+	if (!map_a)
+		errw(1, "CreateFileMappingA(a)");
+
+	HANDLE map_b = CreateFileMappingA(b,
+					  NULL /* lpSecurityAttributes */,
+					  PAGE_READONLY,
+					  0 /* dwMaximumSizeHigh */,
+					  0 /* dwMaximumSizeLow */,
+					  NULL /* lpName */);
+	if (!map_b)
+		errw(1, "CreateFileMappingA(b)");
+
+	void *ptr_a = MapViewOfFile(map_a, FILE_MAP_READ, 0, 0, 0);
+	if (!ptr_a)
+		errw(1, "MapViewOfFile(a)");
+
+	void *ptr_b = MapViewOfFile(map_b, FILE_MAP_READ, 0, 0, 0);
+	if (!ptr_b)
+		errw(1, "MapViewOfFile(b)");
+
+	MEMORY_BASIC_INFORMATION mbi_a, mbi_b;
+	if (!VirtualQuery(ptr_a, &mbi_a, sizeof(mbi_a)))
+		errw(1, "VirtualQuery(a)");
+
+	if (!VirtualQuery(ptr_b, &mbi_b, sizeof(mbi_b)))
+		errw(1, "VirtualQuery(b)");
+
+	int ret = -1;
+	if (mbi_a.RegionSize == mbi_b.RegionSize)
+		ret = memcmp(ptr_a, ptr_b, mbi_a.RegionSize);
+
+	if (!UnmapViewOfFile(ptr_b))
+		errw(1, "UnmapViewOfFile(b)");
+
+	if (!UnmapViewOfFile(ptr_a))
+		errw(1, "UnmapViewOfFile(a)");
+
+	if (!CloseHandle(map_b))
+		errw(1, "CloseHandle(b)");
+
+	if (!CloseHandle(map_a))
+		errw(1, "CloseHandle(a)");
+
+	return ret;
+}
+
 int CompareFileHandles(HANDLE a, HANDLE b)
 {
 	/* https://devblogs.microsoft.com/oldnewthing/20220128-00/?p=106201 */
@@ -36,13 +90,15 @@ int CompareFileHandles(HANDLE a, HANDLE b)
 
 		return (fi_a.nFileIndexHigh == fi_b.nFileIndexHigh) &&
 		       (fi_b.nFileIndexLow == fi_a.nFileIndexLow);
-
 	}
 	log_debugw("GetFileInformationByHandle");
 
-	/* CompareObjectHandles(di->hFile, hInjectlib)); */
-
-	errx(1, "CompareFileHandles");
+	/*
+	 * Some filesystems cause GetFileInformationByHandle{,Ex} to fail (e.g.
+	 * virtiofs). Fallback to comparing the files. This is probably not the
+	 * most "correct" solution, but it is better than not working.
+	 */
+	return !compare_files_contents(a, b);
 }
 
 BOOL ReadProcessMemoryCheck_(HANDLE hProcess, LPCVOID lpBaseAddress,
